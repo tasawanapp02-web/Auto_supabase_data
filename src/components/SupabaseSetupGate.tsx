@@ -1,0 +1,426 @@
+import { useState, type FormEvent } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  Check,
+  Copy,
+  Database,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
+import type { SupabaseSchemaDiagnostics } from '../types';
+
+interface SupabaseSetupGateProps {
+  diagnostics: SupabaseSchemaDiagnostics;
+  onDiagnosticsUpdated: (next: SupabaseSchemaDiagnostics) => void;
+  onRecheck: () => Promise<void>;
+}
+
+export const COMPLETE_SUPABASE_SCHEMA_SQL = `-- SupaPulse Complete Schema + Grants + pg_net Triggers for Supabase
+-- รันสคริปต์นี้ทั้งหมดใน Supabase Dashboard -> SQL Editor
+
+CREATE EXTENSION IF NOT EXISTS pg_net;
+
+CREATE TABLE IF NOT EXISTS public.supapulse_projects (
+  id TEXT PRIMARY KEY,
+  project_name TEXT NOT NULL,
+  operation_desc TEXT NOT NULL,
+  project_email TEXT NOT NULL,
+  supabase_url TEXT NOT NULL,
+  api_key_encrypted TEXT NOT NULL,
+  key_preview TEXT NOT NULL,
+  trigger_mode TEXT NOT NULL DEFAULT 'rest_heartbeat',
+  target_resource TEXT NOT NULL DEFAULT '',
+  schedule_minutes INTEGER NOT NULL DEFAULT 360,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  notify_on_success BOOLEAN NOT NULL DEFAULT TRUE,
+  notify_on_error BOOLEAN NOT NULL DEFAULT TRUE,
+  latency_threshold_ms INTEGER NOT NULL DEFAULT 2500,
+  color_tag TEXT NOT NULL DEFAULT '#10B981',
+  webhook_secret TEXT NOT NULL,
+  last_triggered_at TIMESTAMPTZ,
+  last_status TEXT,
+  last_latency_ms INTEGER,
+  next_run_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.supapulse_trigger_logs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES public.supapulse_projects(id) ON DELETE CASCADE,
+  project_name TEXT NOT NULL,
+  color_tag TEXT NOT NULL DEFAULT '#10B981',
+  trigger_source TEXT NOT NULL,
+  trigger_mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  http_status INTEGER,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  response_summary TEXT NOT NULL DEFAULT '',
+  error_message TEXT,
+  triggered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_supapulse_logs_triggered ON public.supapulse_trigger_logs(triggered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_supapulse_logs_project ON public.supapulse_trigger_logs(project_id);
+
+CREATE TABLE IF NOT EXISTS public.supapulse_notifications (
+  id TEXT PRIMARY KEY,
+  project_id TEXT,
+  project_name TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'realtime',
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_supapulse_notif_created ON public.supapulse_notifications(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.supapulse_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  realtime_toast BOOLEAN NOT NULL DEFAULT TRUE,
+  sound_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  browser_push BOOLEAN NOT NULL DEFAULT FALSE,
+  email_alert_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  default_alert_email TEXT NOT NULL DEFAULT '',
+  webhook_forward_url TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.supapulse_heartbeats (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_name TEXT NOT NULL DEFAULT 'Primary Supabase',
+  source TEXT NOT NULL DEFAULT 'auto_schedule',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  triggered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.app_users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'admin',
+  last_login_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.app_auth_logs (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  ip_address TEXT NOT NULL DEFAULT '',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_auth_logs_created ON public.app_auth_logs(created_at DESC);
+
+-- มอบสิทธิ์ให้ service_role และ postgres เข้าถึงทุกตารางใน schema public (แก้ error 42501)
+GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO postgres, service_role;
+GRANT SELECT, INSERT, UPDATE ON public.supapulse_heartbeats TO anon, authenticated;
+
+ALTER TABLE public.supapulse_projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.supapulse_trigger_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.supapulse_notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.supapulse_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.supapulse_heartbeats ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.app_auth_logs ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'supapulse_heartbeats' AND policyname = 'Allow service and anon heartbeat') THEN
+    CREATE POLICY "Allow service and anon heartbeat" ON public.supapulse_heartbeats FOR ALL USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'supapulse_projects' AND policyname = 'Service role full access projects') THEN
+    CREATE POLICY "Service role full access projects" ON public.supapulse_projects FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'supapulse_trigger_logs' AND policyname = 'Service role full access logs') THEN
+    CREATE POLICY "Service role full access logs" ON public.supapulse_trigger_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'supapulse_notifications' AND policyname = 'Service role full access notifications') THEN
+    CREATE POLICY "Service role full access notifications" ON public.supapulse_notifications FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'supapulse_settings' AND policyname = 'Service role full access settings') THEN
+    CREATE POLICY "Service role full access settings" ON public.supapulse_settings FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'app_users' AND policyname = 'Service role full access app_users') THEN
+    CREATE POLICY "Service role full access app_users" ON public.app_users FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'app_auth_logs' AND policyname = 'Service role full access app_auth_logs') THEN
+    CREATE POLICY "Service role full access app_auth_logs" ON public.app_auth_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.supapulse_get_project_metrics()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, storage
+AS $$
+DECLARE
+  db_bytes BIGINT := 0;
+  mau_count BIGINT := 0;
+  storage_bytes BIGINT := 0;
+BEGIN
+  SELECT COALESCE(pg_database_size(current_database()), 0) INTO db_bytes;
+  BEGIN
+    SELECT COUNT(*) INTO mau_count FROM auth.users WHERE last_sign_in_at >= date_trunc('month', NOW());
+  EXCEPTION WHEN OTHERS THEN
+    mau_count := 0;
+  END;
+  BEGIN
+    SELECT COALESCE(SUM((metadata->>'size')::bigint), 0) INTO storage_bytes FROM storage.objects;
+  EXCEPTION WHEN OTHERS THEN
+    storage_bytes := 0;
+  END;
+  RETURN jsonb_build_object(
+    'db_size_bytes', db_bytes,
+    'monthly_active_users', mau_count,
+    'storage_bytes', storage_bytes,
+    'collected_at', NOW()
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.supapulse_get_project_metrics() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.supapulse_get_project_metrics() TO service_role;`;
+
+export function SupabaseSetupGate({
+  diagnostics,
+  onDiagnosticsUpdated,
+  onRecheck,
+}: SupabaseSetupGateProps) {
+  const [supabaseUrl, setSupabaseUrl] = useState(diagnostics.supabaseUrl ?? '');
+  const [secretKey, setSecretKey] = useState('');
+  const [editingConnection, setEditingConnection] = useState(!diagnostics.configured);
+  const [submitting, setSubmitting] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [copiedSql, setCopiedSql] = useState(false);
+
+  async function handleConnect(e: FormEvent) {
+    e.preventDefault();
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/system/connect-supabase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supabase_url: supabaseUrl.trim(),
+          secret_key: secretKey.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || 'ไม่สามารถเชื่อมต่อ Supabase ได้');
+        return;
+      }
+      setEditingConnection(false);
+      onDiagnosticsUpdated(data as SupabaseSchemaDiagnostics);
+    } catch {
+      setErrorMsg('ไม่สามารถติดต่อเซิร์ฟเวอร์ได้');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRecheckClick() {
+    setRechecking(true);
+    setErrorMsg('');
+    try {
+      await onRecheck();
+    } finally {
+      setRechecking(false);
+    }
+  }
+
+  async function handleCopySql() {
+    await navigator.clipboard.writeText(COMPLETE_SUPABASE_SCHEMA_SQL);
+    setCopiedSql(true);
+    setTimeout(() => setCopiedSql(false), 1800);
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-10">
+      <div className="w-full max-w-3xl bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-slate-100">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs shrink-0">
+              <Activity className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">
+                SupaPulse · เชื่อมต่อฐานข้อมูล Supabase 100%
+              </h1>
+              <p className="text-xs text-slate-500">
+                ระบบใช้ฐานข้อมูลบน Supabase เท่านั้นในการเก็บโปรเจค, Log, ผู้ใช้งาน และแจ้งเตือน
+              </p>
+            </div>
+          </div>
+
+          {diagnostics.configured && !diagnostics.envConfigured && (
+            <button
+              type="button"
+              onClick={() => setEditingConnection((v) => !v)}
+              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              {editingConnection ? 'ซ่อนฟอร์มตั้งค่า Key' : 'เปลี่ยน URL / Secret Key'}
+            </button>
+          )}
+        </div>
+
+        {errorMsg && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {(!diagnostics.configured || editingConnection) && (
+          <form onSubmit={handleConnect} className="space-y-4">
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-900">
+              ระบุ URL และ Secret Key (<code className="font-mono">sb_secret_...</code> หรือ{' '}
+              <code className="font-mono">service_role</code>) ของโปรเจค Supabase หลัก
+              และแนะนำให้เพิ่มค่า <code className="font-mono">SUPABASE_URL</code> กับ{' '}
+              <code className="font-mono">SUPABASE_SECRET_KEY</code> ใน{' '}
+              <span className="font-semibold">Settings → Secrets</span> เพื่อให้คงอยู่ถาวรหลังรีสตาร์ท
+            </div>
+
+            <div className="grid grid-cols-1 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Supabase Project URL (SUPABASE_URL)
+                </label>
+                <div className="relative">
+                  <Database className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="url"
+                    required
+                    value={supabaseUrl}
+                    onChange={(e) => setSupabaseUrl(e.target.value)}
+                    placeholder="https://your-project.supabase.co"
+                    className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Supabase Secret Key (SUPABASE_SECRET_KEY)
+                </label>
+                <div className="relative">
+                  <KeyRound className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    value={secretKey}
+                    onChange={(e) => setSecretKey(e.target.value)}
+                    placeholder="sb_secret_... หรือ eyJ... (service_role)"
+                    className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              เชื่อมต่อและตรวจสอบตารางบน Supabase
+            </button>
+          </form>
+        )}
+
+        {diagnostics.configured && !diagnostics.ready && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0" />
+                <span>
+                  เชื่อมต่อ {diagnostics.supabaseUrl} ได้แล้ว แต่โครงสร้างหรือสิทธิ์ตารางยังไม่ครบ
+                </span>
+              </div>
+
+              {diagnostics.missingTables.length > 0 && (
+                <div className="text-xs text-amber-900">
+                  <span className="font-semibold">ยังไม่มีตารางใน Supabase:</span>{' '}
+                  <span className="font-mono">{diagnostics.missingTables.join(', ')}</span>
+                </div>
+              )}
+
+              {diagnostics.permissionErrors.length > 0 && (
+                <div className="text-xs text-rose-800">
+                  <span className="font-semibold">
+                    ยังไม่ได้ให้สิทธิ์ service_role อ่าน/เขียนตาราง (Error 42501):
+                  </span>{' '}
+                  <span className="font-mono">{diagnostics.permissionErrors.join(', ')}</span>
+                </div>
+              )}
+
+              {diagnostics.errorDetail && (
+                <div className="text-xs text-rose-800 font-mono">{diagnostics.errorDetail}</div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  คัดลอกคำสั่ง SQL ด้านล่างไปรันใน Supabase Dashboard → SQL Editor แล้วกดปุ่มตรวจสอบอีกครั้ง
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopySql}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    {copiedSql ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        คัดลอก SQL แล้ว
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        คัดลอก SQL ทั้งหมด
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRecheckClick}
+                    disabled={rechecking}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {rechecking ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    ตรวจสอบการเชื่อมต่ออีกครั้ง
+                  </button>
+                </div>
+              </div>
+
+              <pre className="max-h-72 overflow-auto rounded-2xl bg-slate-950 text-slate-100 p-4 text-[11px] font-mono leading-relaxed">
+                <code>{COMPLETE_SUPABASE_SCHEMA_SQL}</code>
+              </pre>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

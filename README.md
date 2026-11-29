@@ -1,11 +1,54 @@
-<div align="center">
+# SupaPulse — Supabase Auto-Trigger, Edge Functions & Realtime Monitor
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+ระบบกระตุ้นการทำงานของ **Supabase** อัตโนมัติด้วย **Edge Functions** และ **Database Triggers** พร้อมแดชบอร์ดจัดการการแจ้งเตือนแบบเรียลไทม์ กราฟสถิติรายวันแยกตามฐานข้อมูล และบันทึก Log สถานะการทำงาน
 
-  <h1>Built with AI Studio</h2>
+## ความสามารถหลัก (Features)
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Multi-Project Supabase Trigger Manager**: เพิ่มและจัดการฐานข้อมูล Supabase ได้หลายโปรเจคพร้อมกัน เก็บชื่อโปรเจค รายละเอียดการทำงาน อีเมลโปรเจค URL และ API Key ที่เข้ารหัสด้วย **AES-256-GCM** บนเซิร์ฟเวอร์
+- **Auto Scheduler & Manual Trigger**: ตั้งเวลากระตุ้นอัตโนมัติรายโปรเจค (REST Heartbeat, Edge Function, RPC Function, หรือ Edge Function + DB Check) เพื่อป้องกันฐานข้อมูลเข้าสู่สถานะ Pause
+- **Real-time Notifications (WebSocket)**: แจ้งเตือนสถานะการทำงานทันทีผ่าน WebSocket พร้อมระบบปรับแต่งการแจ้งเตือน (เสียงเตือน, Toast, Browser Notification, เกณฑ์ความหน่วง ms, และ Webhook Forwarding)
+- **Daily Analytics & Execution Logs**: กราฟสถิติแยกตามวันและรายโปรเจค ดูได้ทันทีว่าวันไหนกระตุ้นฐานข้อมูลตัวไหนบ้าง พร้อม Log ตรวจสอบ HTTP Status, Latency และ Response JSON
+- **GitHub Actions & Supabase Edge Ready**: มาพร้อมไฟล์ `supabase/functions/auto-trigger-notify/index.ts`, `supabase/migrations/001_auto_trigger_setup.sql` และ `.github/workflows/supabase-auto-trigger.yml`
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## การติดตั้งและใช้งาน (Local & Production)
 
-</div>
+```bash
+npm install
+cp .env.example .env
+# ตั้งค่า CREDENTIAL_ENCRYPTION_KEY และ optional DEFAULT_SUPABASE_* ใน .env
+npm run dev
+```
+
+Build สำหรับ Production:
+
+```bash
+npm run build
+npm start
+```
+
+## การติดตั้งระบบบน GitHub (GitHub Deployment & Auto-Trigger)
+
+1. สร้าง Repository ใหม่บน GitHub และ Push โค้ดขึ้นไป:
+   ```bash
+   git init
+   git add .
+   git commit -m "Initial SupaPulse Supabase Auto-Trigger system"
+   git branch -M main
+   git remote add origin https://github.com/<USERNAME>/<REPO>.git
+   git push -u origin main
+   ```
+2. ไปที่ **Settings → Secrets and variables → Actions** บน GitHub แล้วเพิ่ม Secrets:
+   - `SUPABASE_URL`: URL ของโปรเจค Supabase (เช่น `https://xxxx.supabase.co`)
+   - `SUPABASE_ANON_KEY`: Supabase `anon` หรือ `service_role` key
+   - `SUPABASE_EDGE_FUNCTION`: ชื่อ Edge Function (ค่าเริ่มต้น `auto-trigger-notify`)
+   - `SUPAPULSE_WEBHOOK_URL` *(ไม่บังคับ)*: URL Webhook ของ SupaPulse (`https://<your-app>/api/webhooks/supabase/<project-id>`)
+   - `SUPAPULSE_WEBHOOK_SECRET` *(ไม่บังคับ)*: Webhook Secret ของโปรเจคนั้นๆ
+3. เปิดแท็บ **Actions** บน GitHub เพื่อรัน Workflow `Supabase Auto-Trigger & Keep-Alive` ได้ทันที หรือรอระบบทำงานอัตโนมัติทุก 6 ชั่วโมง
+
+## การติดตั้ง Supabase Edge Function & Postgres Trigger
+
+```bash
+supabase functions deploy auto-trigger-notify
+```
+
+จากนั้นนำ SQL ใน `supabase/migrations/001_auto_trigger_setup.sql` ไปรันใน **Supabase Dashboard → SQL Editor** เพื่อสร้างตาราง Heartbeat และ Trigger แจ้งเตือนแบบเรียลไทม์

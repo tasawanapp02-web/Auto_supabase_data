@@ -1,0 +1,71 @@
+name: Supabase Auto-Trigger & Keep-Alive
+
+on:
+  schedule:
+    # Run automatically every 6 hours (UTC) to keep Supabase projects active
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      target_mode:
+        description: 'Trigger mode (edge_function or rest_heartbeat)'
+        required: false
+        default: 'edge_function'
+
+jobs:
+  trigger-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Trigger Supabase Edge Function or REST API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_EDGE_FUNCTION: ${{ secrets.SUPABASE_EDGE_FUNCTION }}
+          SUPAPULSE_WEBHOOK_URL: ${{ secrets.SUPAPULSE_WEBHOOK_URL }}
+          SUPAPULSE_WEBHOOK_SECRET: ${{ secrets.SUPAPULSE_WEBHOOK_SECRET }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Missing SUPABASE_URL or SUPABASE_ANON_KEY in GitHub Repository Secrets."
+            exit 1
+          fi
+
+          FN_NAME="${SUPABASE_EDGE_FUNCTION:-auto-trigger-notify}"
+          START_MS=$(date +%s%3N)
+
+          if [ "${{ github.event.inputs.target_mode }}" = "rest_heartbeat" ]; then
+            STATUS=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              "$SUPABASE_URL/rest/v1/")
+          else
+            STATUS=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+              -X POST \
+              -H "Content-Type: application/json" \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              -d '{"source":"github_action","project_name":"GitHub Scheduled Trigger"}' \
+              "$SUPABASE_URL/functions/v1/$FN_NAME")
+          fi
+
+          END_MS=$(date +%s%3N)
+          LATENCY=$((END_MS - START_MS))
+          echo "Supabase HTTP Status: $STATUS (${LATENCY}ms)"
+          cat /tmp/resp.txt || true
+
+          if [ -n "$SUPAPULSE_WEBHOOK_URL" ] && [ -n "$SUPAPULSE_WEBHOOK_SECRET" ]; then
+            RESULT_STATUS="success"
+            if [ "$STATUS" -ge 400 ]; then
+              RESULT_STATUS="error"
+            fi
+            curl -s -X POST \
+              -H "Content-Type: application/json" \
+              -H "x-supapulse-secret: $SUPAPULSE_WEBHOOK_SECRET" \
+              -d "{\"event\":\"github_action\",\"table\":\"$FN_NAME\",\"status\":\"$RESULT_STATUS\",\"latency_ms\":$LATENCY,\"message\":\"GitHub Actions HTTP $STATUS ($LATENCY ms)\"}" \
+              "$SUPAPULSE_WEBHOOK_URL" || true
+          fi
+
+          if [ "$STATUS" -ge 400 ]; then
+            exit 1
+          fi

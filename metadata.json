@@ -1,0 +1,6 @@
+{
+  "name": "SupaPulse — Supabase Auto-Trigger & Edge Monitor",
+  "description": "ระบบกระตุ้นการทำงาน Supabase อัตโนมัติด้วย Edge Functions และ Database Triggers พร้อมศูนย์แจ้งเตือนเรียลไทม์ กราฟสถิติ และบันทึก Log",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
