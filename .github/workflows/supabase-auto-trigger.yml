@@ -7,17 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       target_mode:
-        description: 'Trigger mode (edge_function or rest_heartbeat)'
+        description: 'Trigger mode (auto, edge_function, or rest_heartbeat)'
         required: false
-        default: 'edge_function'
+        default: 'auto'
 
 jobs:
   trigger-supabase:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Trigger Supabase Edge Function or REST API
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -26,46 +23,78 @@ jobs:
           SUPAPULSE_WEBHOOK_URL: ${{ secrets.SUPAPULSE_WEBHOOK_URL }}
           SUPAPULSE_WEBHOOK_SECRET: ${{ secrets.SUPAPULSE_WEBHOOK_SECRET }}
         run: |
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "Missing SUPABASE_URL or SUPABASE_ANON_KEY in GitHub Repository Secrets."
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_ANON_KEY:-}" ]; then
+            echo "::error::Missing SUPABASE_URL or SUPABASE_ANON_KEY in GitHub Repository Secrets (Settings -> Secrets and variables -> Actions)."
             exit 1
           fi
 
+          SUPABASE_URL="${SUPABASE_URL%/}"
           FN_NAME="${SUPABASE_EDGE_FUNCTION:-auto-trigger-notify}"
-          START_MS=$(date +%s%3N)
+          MODE="${{ github.event.inputs.target_mode }}"
+          if [ -z "$MODE" ]; then
+            MODE="auto"
+          fi
 
-          if [ "${{ github.event.inputs.target_mode }}" = "rest_heartbeat" ]; then
-            STATUS=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+          START_MS=$(date +%s%3N)
+          CURL_EXIT=0
+          STATUS="000"
+
+          invoke_rest_heartbeat() {
+            CURL_EXIT=0
+            STATUS=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" \
+              --max-time 25 \
               -H "apikey: $SUPABASE_ANON_KEY" \
               -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
-              "$SUPABASE_URL/rest/v1/")
-          else
-            STATUS=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+              "$SUPABASE_URL/rest/v1/") || CURL_EXIT=$?
+          }
+
+          invoke_edge_function() {
+            CURL_EXIT=0
+            STATUS=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" \
+              --max-time 25 \
               -X POST \
               -H "Content-Type: application/json" \
               -H "apikey: $SUPABASE_ANON_KEY" \
               -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
               -d '{"source":"github_action","project_name":"GitHub Scheduled Trigger"}' \
-              "$SUPABASE_URL/functions/v1/$FN_NAME")
+              "$SUPABASE_URL/functions/v1/$FN_NAME") || CURL_EXIT=$?
+          }
+
+          if [ "$MODE" = "rest_heartbeat" ]; then
+            invoke_rest_heartbeat
+          else
+            invoke_edge_function
+            if [ "$MODE" = "auto" ] && [ "$STATUS" = "404" ]; then
+              echo "::warning::Edge Function '$FN_NAME' returned HTTP 404 (not deployed yet). Falling back to REST Keep-Alive heartbeat."
+              invoke_rest_heartbeat
+            fi
           fi
 
           END_MS=$(date +%s%3N)
           LATENCY=$((END_MS - START_MS))
-          echo "Supabase HTTP Status: $STATUS (${LATENCY}ms)"
-          cat /tmp/resp.txt || true
+          echo "Supabase HTTP Status: $STATUS (${LATENCY}ms, curl_exit=$CURL_EXIT)"
+          if [ -f /tmp/resp.txt ]; then
+            cat /tmp/resp.txt || true
+            echo ""
+          fi
 
-          if [ -n "$SUPAPULSE_WEBHOOK_URL" ] && [ -n "$SUPAPULSE_WEBHOOK_SECRET" ]; then
-            RESULT_STATUS="success"
-            if [ "$STATUS" -ge 400 ]; then
-              RESULT_STATUS="error"
-            fi
+          RESULT_STATUS="success"
+          if [ "$CURL_EXIT" -ne 0 ] || [ "$STATUS" = "000" ] || [ "$STATUS" -ge 400 ]; then
+            RESULT_STATUS="error"
+          fi
+
+          if [ -n "${SUPAPULSE_WEBHOOK_URL:-}" ] && [ -n "${SUPAPULSE_WEBHOOK_SECRET:-}" ]; then
             curl -s -X POST \
+              --max-time 15 \
               -H "Content-Type: application/json" \
               -H "x-supapulse-secret: $SUPAPULSE_WEBHOOK_SECRET" \
               -d "{\"event\":\"github_action\",\"table\":\"$FN_NAME\",\"status\":\"$RESULT_STATUS\",\"latency_ms\":$LATENCY,\"message\":\"GitHub Actions HTTP $STATUS ($LATENCY ms)\"}" \
               "$SUPAPULSE_WEBHOOK_URL" || true
           fi
 
-          if [ "$STATUS" -ge 400 ]; then
+          if [ "$RESULT_STATUS" = "error" ]; then
+            echo "::error::Supabase trigger failed with HTTP $STATUS (curl exit $CURL_EXIT). Verify SUPABASE_URL, SUPABASE_ANON_KEY, and Edge Function '$FN_NAME'."
             exit 1
           fi

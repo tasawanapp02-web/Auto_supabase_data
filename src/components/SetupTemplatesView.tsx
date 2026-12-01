@@ -355,12 +355,12 @@ jobs:
   trigger-supabase:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - name: Invoke Supabase Edge Function (${fnSlug})
         env:
           SUPABASE_URL: \${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: \${{ secrets.SUPABASE_ANON_KEY }}
         run: |
+          SUPABASE_URL="\${SUPABASE_URL%/}"
           curl -fsS -X POST \\
             -H "Content-Type: application/json" \\
             -H "apikey: $SUPABASE_ANON_KEY" \\

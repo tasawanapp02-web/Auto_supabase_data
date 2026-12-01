@@ -44,6 +44,16 @@ npm start
    - `SUPAPULSE_WEBHOOK_URL` *(ไม่บังคับ)*: URL Webhook ของ SupaPulse (`https://<your-app>/api/webhooks/supabase/<project-id>`)
    - `SUPAPULSE_WEBHOOK_SECRET` *(ไม่บังคับ)*: Webhook Secret ของโปรเจคนั้นๆ
 3. เปิดแท็บ **Actions** บน GitHub เพื่อรัน Workflow `Supabase Auto-Trigger & Keep-Alive` ได้ทันที หรือรอระบบทำงานอัตโนมัติทุก 6 ชั่วโมง
+   - เวิร์กโฟลว์รันด้วย Bash/curl โดยตรง (ไม่ใช้ `actions/checkout@v4` จึงไม่เกิดคำเตือน `Node.js 20 is deprecated` บน Job `trigger-supabase`)
+   - รองรับโหมด `auto` (ทดสอบ Edge Function ก่อน และสลับไปใช้ REST Keep-Alive `/rest/v1/` อัตโนมัติเมื่อยังไม่ได้ Deploy Edge Function)
+
+## หน้าแรกบน GitHub Pages (`docs/index.html`)
+
+โปรเจคมาพร้อมหน้าแรกแบบ Static สำหรับ GitHub Pages ในโฟลเดอร์ `docs/` และเวิร์กโฟลว์ `.github/workflows/github-pages.yml` (รองรับ Node.js 24):
+
+1. ไปที่ **Settings → Pages** ใน GitHub Repository
+2. เลือก **Source** เป็น **GitHub Actions** (แนะนำ) หรือ **Deploy from a branch** → Branch `main` / โฟลเดอร์ `/docs`
+3. เมื่อ Push โค้ด หน้าแรกของเพจจะพร้อมใช้งานที่ `https://<USERNAME>.github.io/<REPO>/` พร้อมเครื่องมือสร้างไฟล์ Workflow และทดสอบการเชื่อมต่อ Supabase
 
 ## การติดตั้ง Supabase Edge Function & Postgres Trigger
 

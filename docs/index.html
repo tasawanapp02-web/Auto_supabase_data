@@ -1,0 +1,1531 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SupaPulse — ระบบกระตุ้น Supabase อัตโนมัติและศูนย์เฝ้าระวัง Edge</title>
+    <meta
+      name="description"
+      content="กระตุ้นการทำงานฐานข้อมูล Supabase อัตโนมัติด้วย GitHub Actions, Edge Functions และ PostgreSQL pg_net Trigger พร้อมคู่มือติดตั้งและตัวสร้างไฟล์ Workflow"
+    />
+    <meta property="og:title" content="SupaPulse — ระบบกระตุ้น Supabase อัตโนมัติและศูนย์เฝ้าระวัง Edge" />
+    <meta
+      property="og:description"
+      content="กระตุ้นการทำงานฐานข้อมูล Supabase อัตโนมัติด้วย GitHub Actions, Edge Functions และ PostgreSQL pg_net Trigger"
+    />
+    <meta property="og:type" content="website" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg-canvas: #f8fafc;
+        --bg-surface: #ffffff;
+        --bg-subtle: #f1f5f9;
+        --bg-code: #0b1120;
+        --text-primary: #0f172a;
+        --text-secondary: #475569;
+        --text-muted: #64748b;
+        --border-hairline: #e2e8f0;
+        --accent: #059669;
+        --accent-hover: #047857;
+        --accent-soft: #ecfdf5;
+        --danger: #be123c;
+        --danger-soft: #fff1f2;
+        --font-sans: 'Plus Jakarta Sans', 'IBM Plex Sans Thai', system-ui, -apple-system, sans-serif;
+        --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --radius-lg: 16px;
+        --radius-md: 12px;
+        --radius-sm: 8px;
+        --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+        }
+      }
+
+      body {
+        margin: 0;
+        font-family: var(--font-sans);
+        background-color: var(--bg-canvas);
+        color: var(--text-primary);
+        line-height: 1.65;
+        font-size: 16px;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      button,
+      input,
+      select {
+        font-family: inherit;
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .container {
+        width: 100%;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Top Bar Contract: 3 zones separated by gap-8 */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        background: rgba(255, 255, 255, 0.94);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border-hairline);
+      }
+
+      .topbar-inner {
+        height: 64px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 32px;
+      }
+
+      .brand {
+        font-size: 18px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: var(--text-primary);
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        font-size: 14px;
+        font-weight: 500;
+        color: var(--text-secondary);
+      }
+
+      .nav-links a {
+        white-space: nowrap;
+        flex-shrink: 0;
+        padding: 6px 0;
+        border-bottom: 1.5px solid transparent;
+        transition: color 150ms var(--ease-out), border-color 150ms var(--ease-out);
+      }
+
+      .nav-links a:hover {
+        color: var(--text-primary);
+        border-bottom-color: var(--text-primary);
+      }
+
+      .topbar-cta {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 9px 18px;
+        min-height: 40px;
+        border-radius: var(--radius-sm);
+        background-color: var(--accent);
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background-color 150ms var(--ease-out), transform 150ms var(--ease-out);
+      }
+
+      .topbar-cta:hover {
+        background-color: var(--accent-hover);
+      }
+
+      .mobile-menu-btn {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-sm);
+        background: var(--bg-surface);
+        color: var(--text-primary);
+        cursor: pointer;
+      }
+
+      .mobile-drawer {
+        display: none;
+        border-top: 1px solid var(--border-hairline);
+        background: var(--bg-surface);
+        padding: 16px 24px 20px;
+      }
+
+      .mobile-drawer.open {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .mobile-drawer a {
+        font-size: 15px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        padding: 8px 0;
+      }
+
+      /* Hero Section */
+      .hero {
+        padding: 56px 0 48px;
+      }
+
+      .hero-grid {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        gap: 40px;
+        align-items: stretch;
+      }
+
+      .hero-copy {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+      }
+
+      .kicker {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-muted);
+        margin-bottom: 16px;
+      }
+
+      .hero-title {
+        margin: 0;
+        font-size: clamp(2.15rem, 3.8vw, 3.25rem);
+        font-weight: 800;
+        line-height: 1.18;
+        letter-spacing: -0.025em;
+        color: var(--text-primary);
+        text-wrap: balance;
+        max-width: 18ch;
+      }
+
+      .hero-desc {
+        margin: 20px 0 0;
+        font-size: 16px;
+        color: var(--text-secondary);
+        max-width: 58ch;
+        line-height: 1.7;
+      }
+
+      .hero-actions {
+        margin-top: 28px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 20px;
+      }
+
+      .btn-primary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 12px 24px;
+        min-height: 44px;
+        border: none;
+        border-radius: var(--radius-sm);
+        background-color: var(--accent);
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background-color 150ms var(--ease-out);
+      }
+
+      .btn-primary:hover {
+        background-color: var(--accent-hover);
+      }
+
+      .btn-secondary-link {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text-primary);
+        border-bottom: 1px solid var(--border-hairline);
+        padding-bottom: 2px;
+        white-space: nowrap;
+        transition: border-color 150ms var(--ease-out);
+      }
+
+      .btn-secondary-link:hover {
+        border-color: var(--text-primary);
+      }
+
+      .hero-media {
+        position: relative;
+        border-radius: var(--radius-lg);
+        border: 1px solid var(--border-hairline);
+        background: var(--bg-surface);
+        overflow: hidden;
+        min-height: 320px;
+        display: flex;
+      }
+
+      .hero-media img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      .hero-media-fallback {
+        display: none;
+        width: 100%;
+        height: 100%;
+        padding: 32px;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        text-align: center;
+        background: linear-gradient(135deg, #f8fafc 0%, #ecfdf5 100%);
+        color: var(--text-secondary);
+      }
+
+      /* 4-Column Spec Strip below Hero */
+      .spec-strip {
+        margin-top: 40px;
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-md);
+      }
+
+      .spec-cell {
+        padding: 20px 24px;
+        border-right: 1px solid var(--border-hairline);
+      }
+
+      .spec-cell:last-child {
+        border-right: none;
+      }
+
+      .spec-value {
+        font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 22px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .spec-label {
+        margin-top: 4px;
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      /* Sections */
+      .section {
+        padding: 64px 0;
+        border-top: 1px solid var(--border-hairline);
+      }
+
+      .section-head {
+        max-width: 680px;
+        margin-bottom: 36px;
+      }
+
+      .section-kicker {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--accent);
+        margin-bottom: 8px;
+      }
+
+      .section-title {
+        margin: 0;
+        font-size: clamp(1.5rem, 2.5vw, 2.15rem);
+        font-weight: 700;
+        line-height: 1.25;
+        letter-spacing: -0.02em;
+        color: var(--text-primary);
+        text-wrap: balance;
+      }
+
+      .section-sub {
+        margin: 12px 0 0;
+        font-size: 15px;
+        color: var(--text-secondary);
+      }
+
+      /* Asymmetric Bento Grid */
+      .bento-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 20px;
+      }
+
+      .bento-card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-md);
+        padding: 28px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .bento-span-2 {
+        grid-column: span 2;
+      }
+
+      .bento-title {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .bento-text {
+        margin: 0;
+        font-size: 14px;
+        color: var(--text-secondary);
+        line-height: 1.7;
+      }
+
+      .bento-meta {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text-muted);
+        padding-top: 14px;
+        border-top: 1px solid var(--border-hairline);
+      }
+
+      /* Architecture & Node 20 -> 24 Diagnostic */
+      .arch-split {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+        align-items: stretch;
+      }
+
+      .surface-box {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-md);
+        padding: 28px;
+      }
+
+      .flow-list {
+        list-style: none;
+        margin: 20px 0 0;
+        padding: 0;
+      }
+
+      .flow-item {
+        display: grid;
+        grid-template-columns: 36px 1fr;
+        gap: 14px;
+        padding: 14px 0;
+        border-bottom: 1px solid var(--border-hairline);
+      }
+
+      .flow-item:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+      }
+
+      .flow-num {
+        font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--accent);
+      }
+
+      .flow-heading {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .flow-desc {
+        margin-top: 4px;
+        font-size: 13px;
+        color: var(--text-secondary);
+      }
+
+      .fix-compare {
+        margin-top: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .code-snippet-sm {
+        margin: 0;
+        padding: 14px 16px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-code);
+        color: #e2e8f0;
+        font-family: var(--font-mono);
+        font-size: 12px;
+        line-height: 1.6;
+        overflow-x: auto;
+      }
+
+      .label-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+
+      .label-err {
+        color: var(--danger);
+      }
+
+      .label-ok {
+        color: var(--accent);
+      }
+
+      /* Interactive Generator & Endpoint Tester */
+      .generator-layout {
+        display: grid;
+        grid-template-columns: 340px 1fr;
+        gap: 24px;
+        align-items: start;
+      }
+
+      .form-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .field-label {
+        display: block;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-primary);
+        margin-bottom: 6px;
+      }
+
+      .field-input,
+      .field-select {
+        width: 100%;
+        min-height: 42px;
+        padding: 9px 12px;
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-sm);
+        background: var(--bg-surface);
+        color: var(--text-primary);
+        font-size: 13px;
+      }
+
+      .field-input-mono {
+        font-family: var(--font-mono);
+      }
+
+      .code-panel {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-md);
+        overflow: hidden;
+      }
+
+      .code-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border-hairline);
+        background: var(--bg-surface);
+      }
+
+      .segmented {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-subtle);
+      }
+
+      .seg-btn {
+        border: none;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 7px 12px;
+        border-radius: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+      }
+
+      .seg-btn.active {
+        background: var(--bg-surface);
+        color: var(--text-primary);
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+      }
+
+      .toolbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn-outline {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        min-height: 36px;
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-sm);
+        background: var(--bg-surface);
+        color: var(--text-primary);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background-color 150ms var(--ease-out);
+      }
+
+      .btn-outline:hover {
+        background: var(--bg-subtle);
+      }
+
+      .code-pre {
+        margin: 0;
+        padding: 20px;
+        background: var(--bg-code);
+        color: #e2e8f0;
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        line-height: 1.65;
+        overflow-x: auto;
+        max-height: 440px;
+      }
+
+      /* Live Ping Tester */
+      .tester-box {
+        margin-top: 24px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-md);
+        padding: 24px;
+      }
+
+      .tester-row {
+        margin-top: 14px;
+        display: grid;
+        grid-template-columns: 1fr 1fr auto;
+        gap: 12px;
+        align-items: end;
+      }
+
+      .tester-result {
+        margin-top: 14px;
+        padding: 12px 16px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-hairline);
+        background: var(--bg-canvas);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text-secondary);
+        display: none;
+      }
+
+      .tester-result.visible {
+        display: block;
+      }
+
+      /* Setup 3-Column Steps */
+      .steps-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 20px;
+      }
+
+      .step-card {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-md);
+        padding: 24px;
+      }
+
+      .step-num {
+        font-family: var(--font-mono);
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--accent);
+      }
+
+      .step-title {
+        margin: 8px 0 10px;
+        font-size: 16px;
+        font-weight: 700;
+        color: var(--text-primary);
+      }
+
+      .step-body {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--text-secondary);
+      }
+
+      .secrets-list {
+        margin: 12px 0 0;
+        padding: 12px 14px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-canvas);
+        border: 1px solid var(--border-hairline);
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text-primary);
+        list-style: none;
+      }
+
+      .secrets-list li + li {
+        margin-top: 6px;
+      }
+
+      /* Quiet Footer */
+      .footer {
+        border-top: 1px solid var(--border-hairline);
+        background: var(--bg-surface);
+        padding: 32px 0;
+      }
+
+      .footer-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 20px;
+      }
+
+      .footer-links a:hover {
+        color: var(--text-primary);
+      }
+
+      /* Responsive */
+      @media (max-width: 960px) {
+        .hero-grid,
+        .arch-split,
+        .generator-layout {
+          grid-template-columns: 1fr;
+        }
+        .spec-strip {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .spec-cell:nth-child(2) {
+          border-right: none;
+        }
+        .spec-cell:nth-child(1),
+        .spec-cell:nth-child(2) {
+          border-bottom: 1px solid var(--border-hairline);
+        }
+        .bento-grid,
+        .steps-grid {
+          grid-template-columns: 1fr;
+        }
+        .bento-span-2 {
+          grid-column: span 1;
+        }
+        .tester-row {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 767px) {
+        .nav-links,
+        .topbar-cta {
+          display: none;
+        }
+        .mobile-menu-btn {
+          display: inline-flex;
+        }
+        .hero {
+          padding: 36px 0 32px;
+        }
+        .spec-strip {
+          grid-template-columns: 1fr;
+        }
+        .spec-cell {
+          border-right: none;
+          border-bottom: 1px solid var(--border-hairline);
+        }
+        .spec-cell:last-child {
+          border-bottom: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 3-Zone Top Bar Contract -->
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a href="#top" class="brand">SupaPulse</a>
+
+        <nav class="nav-links" aria-label="เมนูหลัก">
+          <a href="#capabilities">ความสามารถ</a>
+          <a href="#architecture">สถาปัตยกรรม</a>
+          <a href="#generator">สร้างเวิร์กโฟลว์</a>
+          <a href="#setup">วิธีติดตั้ง</a>
+        </nav>
+
+        <a href="#setup" class="topbar-cta">ติดตั้งระบบ</a>
+
+        <button
+          type="button"
+          id="mobileMenuToggle"
+          class="mobile-menu-btn"
+          aria-expanded="false"
+          aria-controls="mobileDrawer"
+          aria-label="เปิดเมนูนำทาง"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="20" y2="17" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="mobileDrawer" class="mobile-drawer">
+        <a href="#capabilities">ความสามารถ</a>
+        <a href="#architecture">สถาปัตยกรรม</a>
+        <a href="#generator">สร้างเวิร์กโฟลว์</a>
+        <a href="#setup">วิธีติดตั้ง</a>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- Hero Section -->
+      <section class="hero">
+        <div class="container">
+          <div class="hero-grid">
+            <div class="hero-copy">
+              <div class="kicker">
+                <span>Supabase Edge Functions</span>
+                <span aria-hidden="true">·</span>
+                <span>PostgreSQL pg_net</span>
+                <span aria-hidden="true">·</span>
+                <span>GitHub Actions</span>
+              </div>
+
+              <h1 class="hero-title">
+                กระตุ้นฐานข้อมูล Supabase อัตโนมัติ พร้อมตรวจสอบสถานะเรียลไทม์
+              </h1>
+
+              <p class="hero-desc">
+                ป้องกันฐานข้อมูล Supabase เข้าสู่สถานะพัก (Pause) ด้วยระบบตั้งเวลากระตุ้นผ่าน
+                GitHub Actions และ Edge Functions พร้อมศูนย์แจ้งเตือน WebSocket
+                กราฟสถิติรายวัน และบันทึก Log การทำงานครบทุกโปรเจค
+              </p>
+
+              <div class="hero-actions">
+                <a href="#generator" class="btn-primary">สร้างไฟล์ Workflow</a>
+                <a href="#architecture" class="btn-secondary-link">ดูวิธีแก้ Error Node.js 20</a>
+              </div>
+            </div>
+
+            <div class="hero-media">
+              <img
+                src="./assets/hero_supabase_pipeline.jpg"
+                alt="ภาพสถาปัตยกรรมระบบ SupaPulse เชื่อมต่อ GitHub Actions ไปยัง Supabase Edge Functions และฐานข้อมูล PostgreSQL"
+                referrerpolicy="no-referrer"
+                onerror="this.style.display='none'; document.getElementById('heroFallback').style.display='flex';"
+              />
+              <div id="heroFallback" class="hero-media-fallback">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <ellipse cx="12" cy="5" rx="9" ry="3" />
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                  <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
+                </svg>
+                <p style="margin: 14px 0 0; font-weight: 600; color: #0f172a;">
+                  SupaPulse Edge &amp; Keep-Alive Pipeline
+                </p>
+                <p style="margin: 6px 0 0; font-size: 13px;">
+                  GitHub Actions Cron → Supabase Edge Function → pg_net Webhook
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4-Column Quantitative Spec Strip -->
+          <div class="spec-strip">
+            <div class="spec-cell">
+              <div class="spec-value">ทุก 6 ชม.</div>
+              <div class="spec-label">รอบกระตุ้นอัตโนมัติบน GitHub Cron</div>
+            </div>
+            <div class="spec-cell">
+              <div class="spec-value">AES-256-GCM</div>
+              <div class="spec-label">เข้ารหัส API Key บนเซิร์ฟเวอร์</div>
+            </div>
+            <div class="spec-cell">
+              <div class="spec-value">4 โหมด</div>
+              <div class="spec-label">REST, Edge Function, RPC และ Hybrid</div>
+            </div>
+            <div class="spec-cell">
+              <div class="spec-value">Zero Node 20</div>
+              <div class="spec-label">เวิร์กโฟลว์ปลอดคำเตือน Node.js 20</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Capabilities Bento Grid -->
+      <section id="capabilities" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">ความสามารถหลักของระบบ</div>
+            <h2 class="section-title">จัดการหลายโปรเจค Supabase ได้จากศูนย์กลางเดียว</h2>
+            <p class="section-sub">
+              ออกแบบมาสำหรับนักพัฒนาที่ต้องการให้ฐานข้อมูลพร้อมทำงานตลอด 24 ชั่วโมง
+              โดยไม่ต้องเปิดหน้าต่างทิ้งไว้และตรวจสอบความหน่วงย้อนหลังได้ทุกวัน
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card bento-span-2">
+              <div>
+                <h3 class="bento-title">01. กระตุ้นการทำงานหลายฐานข้อมูลพร้อมกำหนดเกณฑ์ Latency</h3>
+                <p class="bento-text" style="margin-top: 10px;">
+                  รองรับการเพิ่มโปรเจค Supabase ได้ไม่จำกัด แยกรายละเอียดการทำงาน อีเมลผู้ดูแล
+                  และโหมดการยิงสัญญาณ (REST Heartbeat, Edge Function, RPC Function หรือ Edge + DB Check)
+                  พร้อมเข้ารหัส Secret Key ด้วย AES-256-GCM ก่อนบันทึกลงฐานข้อมูล
+                </p>
+              </div>
+              <div class="bento-meta">
+                POST /api/projects · REST /functions/v1/auto-trigger-notify · AES-256-GCM
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div>
+                <h3 class="bento-title">02. แจ้งเตือนเรียลไทม์ผ่าน WebSocket</h3>
+                <p class="bento-text" style="margin-top: 10px;">
+                  รับผลลัพธ์ทันทีเมื่อ Database Trigger (pg_net) หรือ Edge Function ทำงานเสร็จ
+                  รองรับเสียงแจ้งเตือน Toast และ Webhook Forwarding
+                </p>
+              </div>
+              <div class="bento-meta">wss://your-app/ws · x-supapulse-secret</div>
+            </article>
+
+            <article class="bento-card">
+              <div>
+                <h3 class="bento-title">03. สถิติรายวันและบันทึก HTTP Log</h3>
+                <p class="bento-text" style="margin-top: 10px;">
+                  แสดงกราฟปริมาณการกระตุ้นแยกตามวันและสีโปรเจค ตรวจสอบ HTTP Status Code,
+                  เวลาตอบสนอง (ms) และ Payload JSON ได้ทันที
+                </p>
+              </div>
+              <div class="bento-meta">Daily Analytics · Response JSON Inspector</div>
+            </article>
+
+            <article class="bento-card bento-span-2">
+              <div>
+                <h3 class="bento-title">04. GitHub Actions Auto-Trigger พร้อม Fallback อัตโนมัติ</h3>
+                <p class="bento-text" style="margin-top: 10px;">
+                  เวิร์กโฟลว์ใน <code style="font-family: var(--font-mono);">.github/workflows/supabase-auto-trigger.yml</code>
+                  รันด้วยคำสั่ง curl โดยตรงบน Ubuntu Runner จึงไม่ติดคำเตือน Node.js 20 deprecated
+                  และสลับไปใช้ REST Keep-Alive ให้อัตโนมัติหาก Edge Function ยังไม่ถูก Deploy
+                </p>
+              </div>
+              <div class="bento-meta">
+                schedule: '0 */6 * * *' · mode: auto / edge_function / rest_heartbeat
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Architecture & Node.js 20 Deprecation Fix -->
+      <section id="architecture" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">สถาปัตยกรรมและการแก้ปัญหา</div>
+            <h2 class="section-title">ลำดับการทำงานและวิธีแก้ Error trigger-supabase (Node.js 20)</h2>
+            <p class="section-sub">
+              GitHub Actions ยกเลิกการรองรับ Node.js 20 และบังคับรันบน Node.js 24 ทำให้ขั้นตอน
+              <code style="font-family: var(--font-mono);">actions/checkout@v4</code> แจ้งเตือนหรือเกิดข้อผิดพลาด
+            </p>
+          </div>
+
+          <div class="arch-split">
+            <div class="surface-box">
+              <h3 class="bento-title">ลำดับการไหลของข้อมูลในระบบ</h3>
+              <ol class="flow-list">
+                <li class="flow-item">
+                  <span class="flow-num">01.</span>
+                  <div>
+                    <div class="flow-heading">GitHub Actions ส่งสัญญาณตามรอบเวลา</div>
+                    <div class="flow-desc">
+                      รันทุก 6 ชั่วโมงด้วย curl โดยใช้ Secret <code style="font-family: var(--font-mono);">SUPABASE_URL</code> และ <code style="font-family: var(--font-mono);">SUPABASE_ANON_KEY</code>
+                    </div>
+                  </div>
+                </li>
+                <li class="flow-item">
+                  <span class="flow-num">02.</span>
+                  <div>
+                    <div class="flow-heading">Supabase Edge Function บันทึก Heartbeat</div>
+                    <div class="flow-desc">
+                      ฟังก์ชัน <code style="font-family: var(--font-mono);">auto-trigger-notify</code> เพิ่มแถวใหม่ลงตาราง <code style="font-family: var(--font-mono);">supapulse_heartbeats</code>
+                    </div>
+                  </div>
+                </li>
+                <li class="flow-item">
+                  <span class="flow-num">03.</span>
+                  <div>
+                    <div class="flow-heading">PostgreSQL Trigger (pg_net) ส่ง Webhook</div>
+                    <div class="flow-desc">
+                      เมื่อมีแถวใหม่หรือผู้ใช้ล็อกอิน ฐานข้อมูลจะส่ง POST กลับมาที่ Dashboard ทันที
+                    </div>
+                  </div>
+                </li>
+              </ol>
+            </div>
+
+            <div class="surface-box">
+              <h3 class="bento-title">การปรับปรุงเวิร์กโฟลว์ให้รองรับ Node.js 24</h3>
+              <p class="bento-text" style="margin-top: 8px;">
+                เนื่องจาก Job <code style="font-family: var(--font-mono);">trigger-supabase</code> ยิง HTTP Request ผ่าน GitHub Secrets
+                โดยไม่ต้องอ่านไฟล์โค้ดในเครื่อง การนำ <code style="font-family: var(--font-mono);">actions/checkout@v4</code> ออก
+                (หรืออัปเกรดเป็น <code style="font-family: var(--font-mono);">v6</code> สำหรับงาน Deploy Pages) ช่วยแก้ปัญหาได้ถาวร
+              </p>
+
+              <div class="fix-compare">
+                <div>
+                  <div class="label-row">
+                    <span class="label-err">เดิม: ใช้ actions/checkout@v4 (Node.js 20 deprecated)</span>
+                  </div>
+                  <pre class="code-snippet-sm"><code>steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4  # แจ้งเตือน Node.js 20 deprecated
+  - name: Trigger Supabase
+    run: curl ...</code></pre>
+                </div>
+
+                <div>
+                  <div class="label-row">
+                    <span class="label-ok">ใหม่: รัน Bash/curl โดยตรง + ตรวจสถานะ curl และ Fallback 404</span>
+                  </div>
+                  <pre class="code-snippet-sm"><code>steps:
+  - name: Trigger Supabase Edge Function or REST API
+    run: |
+      SUPABASE_URL="${SUPABASE_URL%/}"
+      # ยิง Edge Function และสลับเป็น REST Heartbeat เมื่อได้ HTTP 404</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Interactive Workflow & Code Generator -->
+      <section id="generator" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">เครื่องมือสร้างโค้ดพร้อมใช้งาน</div>
+            <h2 class="section-title">ปรับแต่งและคัดลอกไฟล์ GitHub Workflow, Edge Function และ SQL</h2>
+            <p class="section-sub">
+              ปรับค่าพารามิเตอร์ด้านซ้ายเพื่อให้ระบบสร้างโค้ดที่พร้อมนำไปวางใน Repository และ Supabase SQL Editor ทันที
+            </p>
+          </div>
+
+          <div class="generator-layout">
+            <div class="surface-box form-stack">
+              <div>
+                <label for="cfgFnName" class="field-label">ชื่อ Edge Function</label>
+                <input
+                  id="cfgFnName"
+                  type="text"
+                  value="auto-trigger-notify"
+                  class="field-input field-input-mono"
+                />
+              </div>
+
+              <div>
+                <label for="cfgSchedule" class="field-label">รอบเวลาทำงานอัตโนมัติ (Cron UTC)</label>
+                <select id="cfgSchedule" class="field-select">
+                  <option value="0 */6 * * *">ทุก 6 ชั่วโมง (0 */6 * * *)</option>
+                  <option value="0 */12 * * *">ทุก 12 ชั่วโมง (0 */12 * * *)</option>
+                  <option value="0 0 * * *">วันละ 1 ครั้ง 00:00 UTC (0 0 * * *)</option>
+                  <option value="0 0 */3 * *">ทุก 3 วัน (0 0 */3 * *)</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="cfgMode" class="field-label">โหมดเริ่มต้นเมื่อสั่งรัน</label>
+                <select id="cfgMode" class="field-select">
+                  <option value="auto">อัตโนมัติ (Edge Function และสลับเป็น REST หาก 404)</option>
+                  <option value="edge_function">Edge Function เท่านั้น</option>
+                  <option value="rest_heartbeat">REST Keep-Alive (/rest/v1/)</option>
+                </select>
+              </div>
+
+              <div>
+                <label for="cfgProjectName" class="field-label">ชื่อโปรเจคอ้างอิง</label>
+                <input
+                  id="cfgProjectName"
+                  type="text"
+                  value="Primary Supabase"
+                  class="field-input"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div class="code-panel">
+                <div class="code-toolbar">
+                  <div class="segmented" role="tablist" aria-label="เลือกประเภทโค้ด">
+                    <button type="button" class="seg-btn active" data-tab="github" role="tab" aria-selected="true">
+                      GitHub Actions (.yml)
+                    </button>
+                    <button type="button" class="seg-btn" data-tab="edge" role="tab" aria-selected="false">
+                      Edge Function (Deno)
+                    </button>
+                    <button type="button" class="seg-btn" data-tab="sql" role="tab" aria-selected="false">
+                      PostgreSQL Trigger (SQL)
+                    </button>
+                  </div>
+
+                  <div class="toolbar-actions">
+                    <button type="button" id="downloadBtn" class="btn-outline">ดาวน์โหลดไฟล์</button>
+                    <button type="button" id="copyBtn" class="btn-outline">คัดลอกโค้ด</button>
+                  </div>
+                </div>
+
+                <pre class="code-pre"><code id="generatedCode"></code></pre>
+              </div>
+
+              <!-- Live Endpoint Ping Tester (Client-side real fetch) -->
+              <div class="tester-box">
+                <div class="bento-title" style="font-size: 15px;">ทดสอบยิงสัญญาณไปยัง Supabase จากเบราว์เซอร์</div>
+                <p class="bento-text" style="margin-top: 4px; font-size: 13px;">
+                  ข้อมูล URL และ Anon Key ถูกใช้ทดสอบในหน่วยความจำของเบราว์เซอร์เท่านั้น ไม่มีการบันทึกหรือส่งต่อไปยังเซิร์ฟเวอร์อื่น
+                </p>
+
+                <form id="pingForm" class="tester-row">
+                  <div>
+                    <label for="testUrl" class="field-label">Supabase Project URL</label>
+                    <input
+                      id="testUrl"
+                      type="url"
+                      required
+                      placeholder="https://xxxx.supabase.co"
+                      class="field-input field-input-mono"
+                    />
+                  </div>
+                  <div>
+                    <label for="testKey" class="field-label">Supabase Anon Key</label>
+                    <input
+                      id="testKey"
+                      type="password"
+                      required
+                      placeholder="eyJhbGciOi..."
+                      class="field-input field-input-mono"
+                    />
+                  </div>
+                  <button type="submit" id="pingSubmitBtn" class="btn-primary" style="min-height: 42px; padding: 9px 18px;">
+                    ทดสอบเชื่อมต่อ
+                  </button>
+                </form>
+
+                <div id="testerResult" class="tester-result" aria-live="polite"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Setup Steps on GitHub -->
+      <section id="setup" class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">ขั้นตอนติดตั้งบน GitHub</div>
+            <h2 class="section-title">ตั้งค่า GitHub Actions และ GitHub Pages ใน 3 ขั้นตอน</h2>
+          </div>
+
+          <div class="steps-grid">
+            <article class="step-card">
+              <div class="step-num">01. ตั้งค่า Repository Secrets</div>
+              <h3 class="step-title">เพิ่มคีย์ของ Supabase</h3>
+              <p class="step-body">
+                เข้าไปที่ <strong>Settings → Secrets and variables → Actions</strong> ใน Repository ของคุณแล้วเพิ่มค่า:
+              </p>
+              <ul class="secrets-list">
+                <li>SUPABASE_URL</li>
+                <li>SUPABASE_ANON_KEY</li>
+                <li>SUPABASE_EDGE_FUNCTION (ไม่บังคับ)</li>
+                <li>SUPAPULSE_WEBHOOK_URL (ไม่บังคับ)</li>
+                <li>SUPAPULSE_WEBHOOK_SECRET (ไม่บังคับ)</li>
+              </ul>
+            </article>
+
+            <article class="step-card">
+              <div class="step-num">02. เปิดใช้งาน GitHub Pages</div>
+              <h3 class="step-title">เผยแพร่หน้าแรกของโปรเจค</h3>
+              <p class="step-body">
+                ไปที่ <strong>Settings → Pages</strong> และเลือก Source เป็น <strong>GitHub Actions</strong>
+                (ใช้เวิร์กโฟลว์ <code style="font-family: var(--font-mono);">github-pages.yml</code>)
+                หรือเลือก <strong>Deploy from a branch</strong> โดยกำหนด Branch <code style="font-family: var(--font-mono);">main</code> และโฟลเดอร์ <code style="font-family: var(--font-mono);">/docs</code>
+              </p>
+            </article>
+
+            <article class="step-card">
+              <div class="step-num">03. ทดสอบรัน Workflow</h3>
+              <h3 class="step-title">สั่งกระตุ้นและตรวจสอบผล</h3>
+              <p class="step-body">
+                เปิดแท็บ <strong>Actions → Supabase Auto-Trigger &amp; Keep-Alive</strong> แล้วกด
+                <strong>Run workflow</strong> ระบบจะทำงานโดยไม่มีคำเตือน Node.js 20 และแสดงสถานะ HTTP พร้อมเวลาตอบสนองทันที
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Quiet Footer -->
+    <footer class="footer">
+      <div class="container footer-inner">
+        <div>
+          <strong style="color: var(--text-primary);">SupaPulse</strong> · Supabase Auto-Trigger &amp; Edge Monitor
+        </div>
+        <div class="footer-links">
+          <a href="#capabilities">ความสามารถ</a>
+          <a href="#architecture">แก้ปัญหา Node 20</a>
+          <a href="#generator">ตัวสร้าง Workflow</a>
+          <a href="#setup">วิธีติดตั้ง</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      (function () {
+        var menuBtn = document.getElementById('mobileMenuToggle');
+        var drawer = document.getElementById('mobileDrawer');
+        if (menuBtn && drawer) {
+          menuBtn.addEventListener('click', function () {
+            var isOpen = drawer.classList.toggle('open');
+            menuBtn.setAttribute('aria-expanded', String(isOpen));
+          });
+          drawer.querySelectorAll('a').forEach(function (link) {
+            link.addEventListener('click', function () {
+              drawer.classList.remove('open');
+              menuBtn.setAttribute('aria-expanded', 'false');
+            });
+          });
+        }
+
+        var fnInput = document.getElementById('cfgFnName');
+        var scheduleSelect = document.getElementById('cfgSchedule');
+        var modeSelect = document.getElementById('cfgMode');
+        var projectInput = document.getElementById('cfgProjectName');
+        var codeOutput = document.getElementById('generatedCode');
+        var copyBtn = document.getElementById('copyBtn');
+        var downloadBtn = document.getElementById('downloadBtn');
+        var tabButtons = document.querySelectorAll('.seg-btn');
+
+        var activeTab = 'github';
+
+        function buildGithubYaml(fnName, cronExpr, mode, projectName) {
+          return (
+            '# .github/workflows/supabase-auto-trigger.yml\n' +
+            'name: Supabase Auto-Trigger & Keep-Alive\n\n' +
+            'on:\n' +
+            '  schedule:\n' +
+            "    - cron: '" + cronExpr + "'\n" +
+            '  workflow_dispatch:\n' +
+            '    inputs:\n' +
+            '      target_mode:\n' +
+            "        description: 'Trigger mode (auto, edge_function, or rest_heartbeat)'\n" +
+            '        required: false\n' +
+            "        default: '" + mode + "'\n\n" +
+            'jobs:\n' +
+            '  trigger-supabase:\n' +
+            '    runs-on: ubuntu-latest\n' +
+            '    steps:\n' +
+            '      - name: Trigger Supabase Edge Function or REST API\n' +
+            '        env:\n' +
+            '          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}\n' +
+            '          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}\n' +
+            '          SUPABASE_EDGE_FUNCTION: ${{ secrets.SUPABASE_EDGE_FUNCTION }}\n' +
+            '        run: |\n' +
+            '          set -euo pipefail\n' +
+            '          if [ -z "${SUPABASE_URL:-}" ] || [ -z "${SUPABASE_ANON_KEY:-}" ]; then\n' +
+            '            echo "::error::Missing SUPABASE_URL or SUPABASE_ANON_KEY in Repository Secrets."\n' +
+            '            exit 1\n' +
+            '          fi\n\n' +
+            '          SUPABASE_URL="${SUPABASE_URL%/}"\n' +
+            '          FN_NAME="${SUPABASE_EDGE_FUNCTION:-' + fnName + '}"\n' +
+            '          MODE="${{ github.event.inputs.target_mode }}"\n' +
+            '          if [ -z "$MODE" ]; then MODE="' + mode + '"; fi\n\n' +
+            '          CURL_EXIT=0\n' +
+            '          STATUS="000"\n' +
+            '          if [ "$MODE" = "rest_heartbeat" ]; then\n' +
+            '            STATUS=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" --max-time 25 \\\n' +
+            '              -H "apikey: $SUPABASE_ANON_KEY" \\\n' +
+            '              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \\\n' +
+            '              "$SUPABASE_URL/rest/v1/") || CURL_EXIT=$?\n' +
+            '          else\n' +
+            '            STATUS=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" --max-time 25 -X POST \\\n' +
+            '              -H "Content-Type: application/json" \\\n' +
+            '              -H "apikey: $SUPABASE_ANON_KEY" \\\n' +
+            '              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \\\n' +
+            '              -d \'{"source":"github_action","project_name":"' + projectName + '"}\' \\\n' +
+            '              "$SUPABASE_URL/functions/v1/$FN_NAME") || CURL_EXIT=$?\n' +
+            '            if [ "$MODE" = "auto" ] && [ "$STATUS" = "404" ]; then\n' +
+            '              echo "::warning::Edge Function not deployed yet, switching to REST heartbeat."\n' +
+            '              CURL_EXIT=0\n' +
+            '              STATUS=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" --max-time 25 \\\n' +
+            '                -H "apikey: $SUPABASE_ANON_KEY" \\\n' +
+            '                -H "Authorization: Bearer $SUPABASE_ANON_KEY" \\\n' +
+            '                "$SUPABASE_URL/rest/v1/") || CURL_EXIT=$?\n' +
+            '            fi\n' +
+            '          fi\n\n' +
+            '          echo "Supabase HTTP Status: $STATUS (curl_exit=$CURL_EXIT)"\n' +
+            '          if [ "$CURL_EXIT" -ne 0 ] || [ "$STATUS" = "000" ] || [ "$STATUS" -ge 400 ]; then\n' +
+            '            exit 1\n' +
+            '          fi'
+          );
+        }
+
+        function buildEdgeTs(fnName, projectName) {
+          return (
+            '// supabase/functions/' + fnName + '/index.ts\n' +
+            'import { createClient } from "https://esm.sh/@supabase/supabase-js@2";\n\n' +
+            'const corsHeaders = {\n' +
+            '  "Access-Control-Allow-Origin": "*",\n' +
+            '  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",\n' +
+            '};\n\n' +
+            'Deno.serve(async (req: Request) => {\n' +
+            '  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });\n' +
+            '  const startedAt = Date.now();\n\n' +
+            '  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";\n' +
+            '  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SUPABASE_ANON_KEY") ?? "";\n' +
+            '  const supabase = createClient(supabaseUrl, key);\n' +
+            '  const payload = await req.json().catch(() => ({}));\n\n' +
+            '  const { data, error } = await supabase\n' +
+            '    .from("supapulse_heartbeats")\n' +
+            '    .insert({\n' +
+            '      project_name: "' + projectName + '",\n' +
+            '      source: payload.source ?? "edge_function",\n' +
+            '      metadata: payload,\n' +
+            '    })\n' +
+            '    .select("id, triggered_at")\n' +
+            '    .single();\n\n' +
+            '  return new Response(\n' +
+            '    JSON.stringify({ ok: !error, latency_ms: Date.now() - startedAt, data, error }),\n' +
+            '    { status: error ? 500 : 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }\n' +
+            '  );\n' +
+            '});'
+          );
+        }
+
+        function buildSql(projectName) {
+          return (
+            '-- รันใน Supabase Dashboard -> SQL Editor (' + projectName + ')\n' +
+            'CREATE EXTENSION IF NOT EXISTS pg_net;\n\n' +
+            'CREATE TABLE IF NOT EXISTS public.supapulse_heartbeats (\n' +
+            '  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),\n' +
+            "  project_name TEXT NOT NULL DEFAULT '" + projectName + "',\n" +
+            "  source TEXT NOT NULL DEFAULT 'auto_schedule',\n" +
+            "  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,\n" +
+            '  triggered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()\n' +
+            ');\n\n' +
+            'ALTER TABLE public.supapulse_heartbeats ENABLE ROW LEVEL SECURITY;\n' +
+            'GRANT SELECT, INSERT, UPDATE ON public.supapulse_heartbeats TO anon, authenticated, service_role;\n\n' +
+            'CREATE POLICY "Allow heartbeat inserts"\n' +
+            '  ON public.supapulse_heartbeats FOR ALL USING (true) WITH CHECK (true);'
+          );
+        }
+
+        function getCurrentSnippet() {
+          var fnName = (fnInput.value || 'auto-trigger-notify').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+          var cronExpr = scheduleSelect.value || '0 */6 * * *';
+          var mode = modeSelect.value || 'auto';
+          var projectName = (projectInput.value || 'Primary Supabase').replace(/["'\\]/g, '');
+
+          if (activeTab === 'edge') return buildEdgeTs(fnName || 'auto-trigger-notify', projectName);
+          if (activeTab === 'sql') return buildSql(projectName);
+          return buildGithubYaml(fnName || 'auto-trigger-notify', cronExpr, mode, projectName);
+        }
+
+        function renderCode() {
+          codeOutput.textContent = getCurrentSnippet();
+        }
+
+        tabButtons.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            activeTab = btn.getAttribute('data-tab') || 'github';
+            tabButtons.forEach(function (b) {
+              var selected = b === btn;
+              b.classList.toggle('active', selected);
+              b.setAttribute('aria-selected', String(selected));
+            });
+            renderCode();
+          });
+        });
+
+        [fnInput, scheduleSelect, modeSelect, projectInput].forEach(function (el) {
+          el.addEventListener('input', renderCode);
+          el.addEventListener('change', renderCode);
+        });
+
+        copyBtn.addEventListener('click', function () {
+          var text = getCurrentSnippet();
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () {
+              copyBtn.textContent = 'คัดลอกแล้ว';
+              setTimeout(function () {
+                copyBtn.textContent = 'คัดลอกโค้ด';
+              }, 1800);
+            });
+          }
+        });
+
+        downloadBtn.addEventListener('click', function () {
+          var text = getCurrentSnippet();
+          var filename =
+            activeTab === 'edge'
+              ? 'index.ts'
+              : activeTab === 'sql'
+                ? '001_auto_trigger_setup.sql'
+                : 'supabase-auto-trigger.yml';
+          var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        });
+
+        renderCode();
+
+        // Live Endpoint Tester
+        var pingForm = document.getElementById('pingForm');
+        var testUrl = document.getElementById('testUrl');
+        var testKey = document.getElementById('testKey');
+        var pingSubmitBtn = document.getElementById('pingSubmitBtn');
+        var testerResult = document.getElementById('testerResult');
+
+        pingForm.addEventListener('submit', async function (e) {
+          e.preventDefault();
+          var baseUrl = testUrl.value.trim().replace(/\/+$/, '');
+          var anonKey = testKey.value.trim();
+          var fnName = (fnInput.value || 'auto-trigger-notify').trim();
+          var mode = modeSelect.value;
+
+          if (!baseUrl || !anonKey) return;
+
+          pingSubmitBtn.disabled = true;
+          pingSubmitBtn.textContent = 'กำลังทดสอบ...';
+          testerResult.classList.add('visible');
+          testerResult.style.color = '#475569';
+          testerResult.textContent = 'กำลังส่งคำขอไปยัง ' + baseUrl + ' ...';
+
+          var started = performance.now();
+          try {
+            var targetUrl =
+              mode === 'rest_heartbeat'
+                ? baseUrl + '/rest/v1/'
+                : baseUrl + '/functions/v1/' + fnName;
+            var res = await fetch(targetUrl, {
+              method: mode === 'rest_heartbeat' ? 'GET' : 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: anonKey,
+                Authorization: 'Bearer ' + anonKey,
+              },
+              body:
+                mode === 'rest_heartbeat'
+                  ? undefined
+                  : JSON.stringify({ source: 'github_pages_tester', project_name: projectInput.value || 'Supabase' }),
+            });
+
+            var elapsed = Math.round(performance.now() - started);
+            if (res.status === 404 && mode === 'auto') {
+              var fallbackStart = performance.now();
+              var restRes = await fetch(baseUrl + '/rest/v1/', {
+                headers: { apikey: anonKey, Authorization: 'Bearer ' + anonKey },
+              });
+              var fallbackMs = Math.round(performance.now() - fallbackStart);
+              testerResult.style.color = restRes.ok ? '#047857' : '#be123c';
+              testerResult.textContent =
+                'Edge Function "' + fnName + '" ตอบกลับ HTTP 404 — สลับทดสอบ REST Keep-Alive ได้ผลลัพธ์ HTTP ' +
+                restRes.status + ' (' + fallbackMs + ' ms)';
+            } else {
+              testerResult.style.color = res.ok ? '#047857' : '#be123c';
+              testerResult.textContent = 'HTTP ' + res.status + ' (' + elapsed + ' ms) · Endpoint: ' + targetUrl;
+            }
+          } catch (err) {
+            var elapsedErr = Math.round(performance.now() - started);
+            testerResult.style.color = '#be123c';
+            testerResult.textContent =
+              'เชื่อมต่อไม่สำเร็จ (' + elapsedErr + ' ms): ' +
+              (err && err.message ? err.message : 'โปรดตรวจสอบ URL, CORS หรือคีย์');
+          } finally {
+            pingSubmitBtn.disabled = false;
+            pingSubmitBtn.textContent = 'ทดสอบเชื่อมต่อ';
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>
