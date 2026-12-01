@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertCircle,
+  CheckCircle2,
   Database,
   Eye,
   EyeOff,
@@ -98,6 +99,39 @@ export function LoginView({
                 >
                   ตั้งค่า Supabase
                 </button>
+              )}
+            </div>
+          )}
+
+          {supabaseDiagnostics?.ready && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-950 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-800">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  เชื่อมต่อฐานข้อมูล Supabase แล้ว
+                </span>
+                {onOpenSetup && (
+                  <button
+                    type="button"
+                    onClick={onOpenSetup}
+                    className="font-semibold text-emerald-800 hover:text-emerald-950 underline underline-offset-2 whitespace-nowrap shrink-0"
+                  >
+                    ตรวจสอบ
+                  </button>
+                )}
+              </div>
+              {supabaseDiagnostics.supabaseUrl && (
+                <div className="font-mono text-[11px] text-emerald-900 truncate">
+                  {supabaseDiagnostics.supabaseUrl}
+                </div>
+              )}
+              {typeof supabaseDiagnostics.connectedProjectsCount === 'number' && (
+                <div className="text-[11px] text-emerald-800">
+                  ฐานข้อมูล Supabase ที่เชื่อมต่อ: {supabaseDiagnostics.connectedProjectsCount} โปรเจค
+                  {typeof supabaseDiagnostics.activeProjectsCount === 'number'
+                    ? ` (เปิดอัตโนมัติ ${supabaseDiagnostics.activeProjectsCount})`
+                    : ''}
+                </div>
               )}
             </div>
           )}

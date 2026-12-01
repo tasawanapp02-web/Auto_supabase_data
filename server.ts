@@ -134,55 +134,65 @@ function getRequestAppUrl(req?: Request): string {
   return `http://localhost:${PORT}`;
 }
 
-async function bootstrapEnvSupabase(): Promise<void> {
-  try {
-    const cfg = getPrimarySupabaseConfig();
-    if (!cfg) return;
+let bootstrapInFlight: Promise<boolean> | null = null;
 
-    const diagnostics = await checkSupabaseSchemaDiagnostics();
-    if (!diagnostics.ready) return;
+async function bootstrapEnvSupabase(): Promise<boolean> {
+  if (bootstrapInFlight) return bootstrapInFlight;
+  bootstrapInFlight = (async () => {
+    try {
+      const cfg = getPrimarySupabaseConfig();
+      if (!cfg) return false;
 
-    const defaultUrl = process.env.DEFAULT_SUPABASE_URL?.trim() || cfg.url;
-    const defaultKey = process.env.DEFAULT_SUPABASE_API_KEY?.trim() || cfg.key;
-    if (!defaultUrl || !defaultKey) return;
+      const diagnostics = await checkSupabaseSchemaDiagnostics();
+      if (!diagnostics.ready) return false;
 
-    const check = await validateSupabaseUrl(defaultUrl);
-    if (!check.ok) {
-      console.warn('Skipping DEFAULT_SUPABASE_URL bootstrap:', check.error);
-      return;
+      const defaultUrl = process.env.DEFAULT_SUPABASE_URL?.trim() || cfg.url;
+      const defaultKey = process.env.DEFAULT_SUPABASE_API_KEY?.trim() || cfg.key;
+      if (!defaultUrl || !defaultKey) return false;
+
+      const check = await validateSupabaseUrl(defaultUrl);
+      if (!check.ok) {
+        console.warn('Skipping DEFAULT_SUPABASE_URL bootstrap:', check.error);
+        return false;
+      }
+
+      const existing = await findProjectByUrl(check.normalizedUrl);
+      if (existing) return false;
+
+      const fnName = process.env.DEFAULT_SUPABASE_EDGE_FUNCTION?.trim() || '';
+      const email = process.env.DEFAULT_SUPABASE_EMAIL?.trim() || 'devops@supabase-project.local';
+      const mode: TriggerMode = fnName ? 'edge_and_db' : 'rest_heartbeat';
+
+      await createProjectRecord({
+        id: crypto.randomUUID(),
+        project_name: 'Primary Supabase Database',
+        operation_desc: fnName
+          ? `Edge Function (${fnName}) & Database Keep-Alive`
+          : 'Supabase Primary Database Keep-Alive Heartbeat',
+        project_email: email,
+        supabase_url: check.normalizedUrl,
+        api_key_encrypted: encryptSecret(defaultKey),
+        key_preview: maskSecret(defaultKey),
+        trigger_mode: mode,
+        target_resource: fnName,
+        schedule_minutes: 360,
+        is_active: true,
+        notify_on_success: true,
+        notify_on_error: true,
+        latency_threshold_ms: 2500,
+        color_tag: '#10B981',
+        webhook_secret: generateWebhookSecret(),
+        next_run_at: computeNextRunIso(360),
+      });
+      return true;
+    } catch (err) {
+      console.warn('Supabase bootstrap deferred until schema is ready:', err instanceof Error ? err.message : err);
+      return false;
+    } finally {
+      bootstrapInFlight = null;
     }
-
-    const existing = await findProjectByUrl(check.normalizedUrl);
-    if (existing) return;
-
-    const fnName = process.env.DEFAULT_SUPABASE_EDGE_FUNCTION?.trim() || '';
-    const email = process.env.DEFAULT_SUPABASE_EMAIL?.trim() || 'devops@supabase-project.local';
-    const mode: TriggerMode = fnName ? 'edge_and_db' : 'rest_heartbeat';
-
-    await createProjectRecord({
-      id: crypto.randomUUID(),
-      project_name: 'Primary Supabase Database',
-      operation_desc: fnName
-        ? `Edge Function (${fnName}) & Database Keep-Alive`
-        : 'Supabase Primary Database Keep-Alive Heartbeat',
-      project_email: email,
-      supabase_url: check.normalizedUrl,
-      api_key_encrypted: encryptSecret(defaultKey),
-      key_preview: maskSecret(defaultKey),
-      trigger_mode: mode,
-      target_resource: fnName,
-      schedule_minutes: 360,
-      is_active: true,
-      notify_on_success: true,
-      notify_on_error: true,
-      latency_threshold_ms: 2500,
-      color_tag: '#10B981',
-      webhook_secret: generateWebhookSecret(),
-      next_run_at: computeNextRunIso(360),
-    });
-  } catch (err) {
-    console.warn('Supabase bootstrap deferred until schema is ready:', err instanceof Error ? err.message : err);
-  }
+  })();
+  return bootstrapInFlight;
 }
 
 async function recordUsageAudit(
@@ -272,7 +282,13 @@ async function startServer() {
 
   // Primary Supabase Database Connection & Schema Status
   app.get('/api/system/status', async (_req: Request, res: Response) => {
-    const diagnostics = await checkSupabaseSchemaDiagnostics();
+    let diagnostics = await checkSupabaseSchemaDiagnostics();
+    if (diagnostics.ready) {
+      const created = await bootstrapEnvSupabase();
+      if (created) {
+        diagnostics = await checkSupabaseSchemaDiagnostics();
+      }
+    }
     res.json({
       ...diagnostics,
       envConfigured: isEnvSupabaseConfigured(),
@@ -314,12 +330,16 @@ async function startServer() {
       return;
     }
 
-    if (result.diagnostics.ready) {
-      await bootstrapEnvSupabase();
+    let finalDiagnostics = result.diagnostics;
+    if (finalDiagnostics.ready) {
+      const created = await bootstrapEnvSupabase();
+      if (created) {
+        finalDiagnostics = await checkSupabaseSchemaDiagnostics();
+      }
     }
 
     res.json({
-      ...result.diagnostics,
+      ...finalDiagnostics,
       envConfigured: isEnvSupabaseConfigured(),
     });
   });

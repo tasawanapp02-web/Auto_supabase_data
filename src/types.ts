@@ -138,6 +138,8 @@ export interface SupabaseSchemaDiagnostics {
   missingTables: string[];
   permissionErrors: string[];
   errorDetail: string | null;
+  connectedProjectsCount?: number;
+  activeProjectsCount?: number;
 }
 
 export interface ProjectUsageMetrics {

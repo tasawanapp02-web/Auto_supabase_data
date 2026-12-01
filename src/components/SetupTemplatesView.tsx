@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Code2, Copy, Database, GitBranch, Terminal } from 'lucide-react';
+import { Check, CheckCircle2, Code2, Copy, Database, GitBranch, Terminal } from 'lucide-react';
 import type { SupabaseProject } from '../types';
 
 interface SetupTemplatesViewProps {
@@ -499,10 +499,43 @@ jobs:
 
       {/* GitHub Deployment Guide */}
       <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2 text-slate-900">
-          <GitBranch className="h-5 w-5 text-sky-600 shrink-0" />
-          <h3 className="text-base font-semibold">ขั้นตอนติดตั้งระบบบน GitHub</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-slate-900">
+            <GitBranch className="h-5 w-5 text-sky-600 shrink-0" />
+            <h3 className="text-base font-semibold">ขั้นตอนติดตั้งและตรวจสอบความพร้อมก่อน Upload ขึ้น GitHub</h3>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800">
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+            เชื่อมต่อฐานข้อมูลแล้ว {projects.length} โปรเจค
+          </span>
         </div>
+
+        {projects.length > 0 && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+            <div className="text-xs font-semibold text-slate-800">
+              ฐานข้อมูล Supabase ที่เชื่อมต่อพร้อมใช้งาน ({projects.length})
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {projects.map((proj) => (
+                <div
+                  key={proj.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="h-2.5 w-2.5 rounded-xs shrink-0"
+                      style={{ backgroundColor: proj.color_tag }}
+                    />
+                    <span className="font-semibold text-slate-900 truncate">{proj.project_name}</span>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-500 truncate max-w-[180px]">
+                    {proj.supabase_url.replace(/^https?:\/\//, '')}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-600">
           <div className="rounded-xl border border-slate-200 p-4 space-y-2">

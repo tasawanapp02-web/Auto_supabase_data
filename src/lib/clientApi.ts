@@ -567,15 +567,66 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
       }
     }
 
+    let connectedProjectsCount: number | undefined;
+    let activeProjectsCount: number | undefined;
+    const isReady = missingTables.length === 0 && permissionErrors.length === 0 && !errorDetail;
+
+    if (isReady) {
+      try {
+        const { data: existingProj } = await supabase
+          .from('supapulse_projects')
+          .select('id, is_active')
+          .eq('supabase_url', directSupabaseUrl)
+          .maybeSingle();
+
+        if (!existingProj) {
+          const nowIso = new Date().toISOString();
+          await supabase.from('supapulse_projects').insert({
+            id: makeUuid(),
+            project_name: 'Primary Supabase Database',
+            operation_desc: 'Supabase Primary Database Keep-Alive Heartbeat',
+            project_email: 'devops@supabase-project.local',
+            supabase_url: directSupabaseUrl,
+            api_key_encrypted: `plain:${directSupabaseKey}`,
+            key_preview: maskKey(directSupabaseKey),
+            trigger_mode: 'rest_heartbeat',
+            target_resource: '',
+            schedule_minutes: 360,
+            is_active: true,
+            notify_on_success: true,
+            notify_on_error: true,
+            latency_threshold_ms: 2500,
+            color_tag: '#10B981',
+            webhook_secret: randomHex(24),
+            next_run_at: computeNextRunIso(360),
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+        }
+
+        const { data: projSummary } = await supabase
+          .from('supapulse_projects')
+          .select('id, is_active');
+        if (projSummary) {
+          connectedProjectsCount = projSummary.length;
+          activeProjectsCount = projSummary.filter((p) => Boolean(p.is_active)).length;
+        }
+      } catch {
+        // Non-fatal during initial schema bootstrap
+      }
+    }
+
     return {
       configured: true,
       envConfigured: false,
       keyPrivilege,
       supabaseUrl: directSupabaseUrl,
-      ready: missingTables.length === 0 && permissionErrors.length === 0 && !errorDetail,
+      ready: isReady,
       missingTables,
       permissionErrors,
       errorDetail,
+      connectedProjectsCount,
+      activeProjectsCount,
     };
   } catch (err) {
     return {

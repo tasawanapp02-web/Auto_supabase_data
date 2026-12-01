@@ -2,9 +2,12 @@ import { useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertCircle,
+  ArrowRight,
   Check,
+  CheckCircle2,
   Copy,
   Database,
+  GitBranch,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -21,9 +24,11 @@ import type { SupabaseSchemaDiagnostics } from '../types';
 
 interface SupabaseSetupGateProps {
   diagnostics: SupabaseSchemaDiagnostics;
+  authToken?: string;
   onDiagnosticsUpdated: (next: SupabaseSchemaDiagnostics) => void;
   onRecheck: () => Promise<void>;
   onBackToLogin?: () => void;
+  backButtonLabel?: string;
 }
 
 export const COMPLETE_SUPABASE_SCHEMA_SQL = `-- SupaPulse Complete Schema + Grants + pg_net Triggers for Supabase
@@ -259,9 +264,11 @@ NOTIFY pgrst, 'reload schema';`;
 
 export function SupabaseSetupGate({
   diagnostics,
+  authToken,
   onDiagnosticsUpdated,
   onRecheck,
   onBackToLogin,
+  backButtonLabel,
 }: SupabaseSetupGateProps) {
   const [supabaseUrl, setSupabaseUrl] = useState(diagnostics.supabaseUrl ?? '');
   const [secretKey, setSecretKey] = useState('');
@@ -294,9 +301,13 @@ export function SupabaseSetupGate({
     setErrorMsg('');
     setSubmitting(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
       const res = await apiFetch('/api/system/connect-supabase', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           supabase_url: supabaseUrl.trim(),
           secret_key: secretKey.trim(),
@@ -359,7 +370,7 @@ export function SupabaseSetupGate({
                 onClick={onBackToLogin}
                 className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
-                กลับหน้า Login
+                {backButtonLabel || 'กลับหน้า Login'}
               </button>
             )}
             {diagnostics.configured && !diagnostics.envConfigured && (
@@ -598,6 +609,83 @@ export function SupabaseSetupGate({
               <pre className="max-h-72 overflow-auto rounded-2xl bg-slate-950 text-slate-100 p-4 text-[11px] font-mono leading-relaxed">
                 <code>{activeSqlText}</code>
               </pre>
+            </div>
+          </div>
+        )}
+
+        {diagnostics.configured && diagnostics.ready && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-sm font-bold text-emerald-950">
+                      เชื่อมต่อฐานข้อมูล Supabase เรียบร้อยแล้ว
+                    </div>
+                    <div className="mt-0.5 text-xs font-mono text-emerald-800 break-all">
+                      {diagnostics.supabaseUrl}
+                    </div>
+                  </div>
+                </div>
+                <span className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                  พบฐานข้อมูลที่เชื่อมต่อ {diagnostics.connectedProjectsCount ?? 1} โปรเจค
+                  {typeof diagnostics.activeProjectsCount === 'number'
+                    ? ` (เปิดอัตโนมัติ ${diagnostics.activeProjectsCount})`
+                    : ''}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
+                <div className="rounded-xl border border-emerald-200/80 bg-white p-3">
+                  <div className="font-semibold text-slate-900">1. ตาราง Supabase ครบ 7/7</div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    พร้อมเก็บโปรเจค, Log, ผู้ใช้งาน และแจ้งเตือนเรียลไทม์
+                  </p>
+                </div>
+                <div className="rounded-xl border border-emerald-200/80 bg-white p-3">
+                  <div className="font-semibold text-slate-900">2. ป้องกัน Secret ก่อนขึ้น GitHub</div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    ไฟล์ <code className="font-mono">.gitignore</code> ซ่อนไฟล์ <code className="font-mono">.env*</code> อัตโนมัติแล้ว
+                  </p>
+                </div>
+                <div className="rounded-xl border border-emerald-200/80 bg-white p-3">
+                  <div className="font-semibold text-slate-900 inline-flex items-center gap-1">
+                    <GitBranch className="h-3.5 w-3.5 text-sky-600" />
+                    3. GitHub Workflows พร้อมแล้ว
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    เพิ่ม <code className="font-mono">SUPABASE_URL</code> และ <code className="font-mono">SUPABASE_ANON_KEY</code> ใน GitHub Secrets
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={handleRecheckClick}
+                disabled={rechecking}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {rechecking ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                ตรวจสอบสถานะอีกครั้ง
+              </button>
+
+              {onBackToLogin && (
+                <button
+                  type="button"
+                  onClick={onBackToLogin}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700"
+                >
+                  <span>{backButtonLabel || 'ดำเนินการต่อ → เข้าสู่ระบบและดูฐานข้อมูล'}</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
             </div>
           </div>
         )}

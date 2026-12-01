@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Bell,
   CheckCircle2,
+  Database,
+  GitBranch,
   Loader2,
   Menu,
   Plus,
@@ -68,6 +70,7 @@ export default function App() {
   // Auth state held strictly in JS/React memory (never localStorage/sessionStorage)
   const [systemDiagnostics, setSystemDiagnostics] = useState<SupabaseSchemaDiagnostics | null>(null);
   const [showSetupGate, setShowSetupGate] = useState(false);
+  const [dismissedSetupGate, setDismissedSetupGate] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [defaultAdminUsername, setDefaultAdminUsername] = useState('admin');
@@ -126,6 +129,9 @@ export default function App() {
         setSystemDiagnostics(sysData);
         setSupabaseSyncStatus(sysData);
         if (!sysData.ready) {
+          if (!dismissedSetupGate) {
+            setShowSetupGate(true);
+          }
           return;
         }
       }
@@ -141,7 +147,7 @@ export default function App() {
     } finally {
       setAuthChecking(false);
     }
-  }, []);
+  }, [dismissedSetupGate]);
 
   // Check primary Supabase schema & auth bootstrap status on initial load
   useEffect(() => {
@@ -611,19 +617,56 @@ export default function App() {
     return (
       <SupabaseSetupGate
         diagnostics={systemDiagnostics}
+        authToken={authToken}
         onDiagnosticsUpdated={(next) => {
           setSystemDiagnostics(next);
           setSupabaseSyncStatus(next);
           if (next.ready) {
-            setShowSetupGate(false);
-            void checkSystemAndAuth();
+            void apiFetch('/api/auth/status')
+              .then((r) => (r.ok ? r.json() : null))
+              .then((data) => {
+                if (!data) return;
+                setNeedsBootstrap(Boolean(data.needsBootstrap));
+                if (data.defaultAdminUsername) {
+                  setDefaultAdminUsername(data.defaultAdminUsername);
+                }
+              })
+              .catch(() => {});
           }
         }}
         onRecheck={async () => {
-          await checkSystemAndAuth();
-          setShowSetupGate(false);
+          const sysRes = await apiFetch('/api/system/status');
+          if (sysRes.ok) {
+            const sysData = (await sysRes.json()) as SupabaseSchemaDiagnostics;
+            setSystemDiagnostics(sysData);
+            setSupabaseSyncStatus(sysData);
+            if (sysData.ready) {
+              const authRes = await apiFetch('/api/auth/status');
+              if (authRes.ok) {
+                const data = await authRes.json();
+                setNeedsBootstrap(Boolean(data.needsBootstrap));
+                if (data.defaultAdminUsername) {
+                  setDefaultAdminUsername(data.defaultAdminUsername);
+                }
+              }
+            }
+          }
         }}
-        onBackToLogin={() => setShowSetupGate(false)}
+        onBackToLogin={() => {
+          setDismissedSetupGate(true);
+          setShowSetupGate(false);
+          void checkSystemAndAuth();
+          if (authToken && currentUser) {
+            void fetchAllData(selectedDays);
+          }
+        }}
+        backButtonLabel={
+          currentUser
+            ? 'กลับสู่แดชบอร์ด'
+            : systemDiagnostics.ready
+              ? 'ดำเนินการต่อ → เข้าสู่ระบบและดูฐานข้อมูล'
+              : 'กลับหน้า Login'
+        }
       />
     );
   }
@@ -639,7 +682,10 @@ export default function App() {
           setAuthToken(token);
           setCurrentUser(user);
         }}
-        onOpenSetup={() => setShowSetupGate(true)}
+        onOpenSetup={() => {
+          setDismissedSetupGate(false);
+          setShowSetupGate(true);
+        }}
       />
     );
   }
@@ -655,6 +701,8 @@ export default function App() {
         activeCount={activeProjectsCount}
         unreadCount={unreadCount}
         wsConnected={wsConnected}
+        supabaseUrl={systemDiagnostics?.supabaseUrl}
+        supabaseReady={systemDiagnostics?.ready}
         currentUser={currentUser}
         onLogout={() => void handleLogout()}
         mobileOpen={mobileMenuOpen}
@@ -808,16 +856,52 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Interactive Daily Analytics Charts */}
-                  <AnalyticsCharts
-                    days={analytics?.days ?? []}
-                    projects={projects}
-                    selectedDays={selectedDays}
-                    onChangeDays={(d) => setSelectedDays(d)}
-                    selectedDateFilter={selectedDateFilter}
-                    onSelectDateFilter={(date) => setSelectedDateFilter(date)}
-                    onSelectProject={(proj) => setInspectedProjectId(proj.id)}
-                  />
+                  {/* Primary Supabase Connection & Pre-GitHub Status Strip */}
+                  <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 shrink-0">
+                        <Database className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900">
+                            ฐานข้อมูลหลัก Supabase (Primary Database)
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                            {systemDiagnostics?.ready ? 'เชื่อมต่อสมบูรณ์' : 'รอตรวจสอบการเชื่อมต่อ'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-xs font-mono text-slate-600 truncate">
+                          {systemDiagnostics?.supabaseUrl || 'ยังไม่ได้กำหนด Supabase URL'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSetupCodeTab('github');
+                          setActiveTab('setup');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <GitBranch className="h-3.5 w-3.5 text-sky-600" />
+                        เตรียม Upload ขึ้น GitHub
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDismissedSetupGate(false);
+                          setShowSetupGate(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        ตรวจการเชื่อมต่อ DB
+                      </button>
+                    </div>
+                  </section>
 
                   {/* Connected Databases */}
                   <DatabaseCards
@@ -844,6 +928,17 @@ export default function App() {
                     }}
                     onUpdateSecretKey={handleUpdateSecretKey}
                     onSaveMetricsConfig={handleSaveMetricsConfig}
+                  />
+
+                  {/* Interactive Daily Analytics Charts */}
+                  <AnalyticsCharts
+                    days={analytics?.days ?? []}
+                    projects={projects}
+                    selectedDays={selectedDays}
+                    onChangeDays={(d) => setSelectedDays(d)}
+                    selectedDateFilter={selectedDateFilter}
+                    onSelectDateFilter={(date) => setSelectedDateFilter(date)}
+                    onSelectProject={(proj) => setInspectedProjectId(proj.id)}
                   />
 
                   {/* Live Logs Preview */}

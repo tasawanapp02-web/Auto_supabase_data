@@ -20,6 +20,8 @@ interface SidebarProps {
   activeCount: number;
   unreadCount: number;
   wsConnected: boolean;
+  supabaseUrl?: string | null;
+  supabaseReady?: boolean;
   currentUser: AuthUser;
   onLogout: () => void;
   mobileOpen: boolean;
@@ -46,11 +48,14 @@ export function Sidebar({
   activeCount,
   unreadCount,
   wsConnected,
+  supabaseUrl,
+  supabaseReady,
   currentUser,
   onLogout,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
+  const supabaseHost = supabaseUrl ? supabaseUrl.replace(/^https?:\/\//, '') : '';
   const navContent = (
     <div className="flex h-full flex-col justify-between bg-white border-r border-slate-200 px-4 py-5">
       <div>
@@ -117,6 +122,21 @@ export function Sidebar({
 
       <div className="pt-4 border-t border-slate-100 px-2 space-y-3 text-xs text-slate-500">
         <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="shrink-0">Supabase หลัก</span>
+            <span
+              title={supabaseUrl || ''}
+              className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-slate-700 truncate"
+            >
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  supabaseReady ? 'bg-emerald-500' : 'bg-amber-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate">{supabaseHost || (supabaseReady ? 'เชื่อมต่อแล้ว' : 'ยังไม่เชื่อมต่อ')}</span>
+            </span>
+          </div>
           <div className="flex items-center justify-between">
             <span>ฐานข้อมูลที่เปิดทำงาน</span>
             <span className="font-mono tabular-nums font-medium text-slate-800">

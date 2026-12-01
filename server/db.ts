@@ -148,6 +148,8 @@ export interface SupabaseSchemaDiagnostics {
   missingTables: string[];
   permissionErrors: string[];
   errorDetail: string | null;
+  connectedProjectsCount?: number;
+  activeProjectsCount?: number;
 }
 
 function detectSupabaseKeyPrivilege(apiKey: string): 'secret' | 'publishable' | 'unknown' {
@@ -306,8 +308,18 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
       }
     }
 
+    let connectedProjectsCount: number | undefined;
+    let activeProjectsCount: number | undefined;
+
     if (missingTables.length === 0 && permissionErrors.length === 0 && !errorDetail) {
       await ensureDefaultSettingsRow();
+      const { data: projSummary } = await supabase
+        .from('supapulse_projects')
+        .select('id, is_active');
+      if (projSummary) {
+        connectedProjectsCount = projSummary.length;
+        activeProjectsCount = projSummary.filter((p) => Boolean(p.is_active)).length;
+      }
     }
 
     return {
@@ -318,6 +330,8 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
       missingTables,
       permissionErrors,
       errorDetail,
+      connectedProjectsCount,
+      activeProjectsCount,
     };
   } catch (err) {
     return {
