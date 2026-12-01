@@ -27,10 +27,12 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Build SupaPulse Dashboard
-        run: npm run build
+      - name: Typecheck & Build SupaPulse Dashboard
+        run: |
+          npm run lint
+          npm run build
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
