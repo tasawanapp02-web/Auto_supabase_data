@@ -55,6 +55,7 @@ import {
   setRuntimeSupabaseConnection,
   updateNotificationSettings,
   updateProjectExecutionStatus,
+  updateProjectMetricsSnapshot,
   updateProjectRecord,
   updateUserLastLogin,
   updateUserPasswordHash,
@@ -97,6 +98,28 @@ function normalizeAppPageUrl(raw: unknown): { ok: true; value: string } | { ok: 
   } catch {
     return { ok: false, error: 'รูปแบบ URL หน้าเพจของระบบไม่ถูกต้อง' };
   }
+}
+
+function normalizeMetricsRpcName(
+  raw: unknown
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return { ok: true, value: 'supapulse_get_project_metrics' };
+  }
+  const trimmed = raw.trim();
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'ชื่อฟังก์ชัน SQL RPC ต้องประกอบด้วยตัวอักษรภาษาอังกฤษ ตัวเลข หรือ _ เท่านั้น (ไม่เกิน 63 ตัวอักษร)',
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function normalizeDatabaseLimitMb(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return 500;
+  return Math.max(50, Math.min(Math.round(num), 10_000_000));
 }
 
 function getRequestAppUrl(req?: Request): string {
@@ -592,7 +615,13 @@ async function startServer() {
   app.get('/api/projects/metrics/all', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
     try {
       const records = await listAllProjectRecords();
-      const metrics = await Promise.all(records.map((rec) => collectProjectUsageMetrics(rec)));
+      const metrics = await Promise.all(
+        records.map(async (rec) => {
+          const m = await collectProjectUsageMetrics(rec);
+          await updateProjectMetricsSnapshot(rec.id, m).catch(() => {});
+          return m;
+        })
+      );
       res.json({ metrics });
     } catch (err) {
       res.status(500).json({
@@ -609,7 +638,12 @@ async function startServer() {
       return;
     }
     const metrics = await collectProjectUsageMetrics(record);
-    res.json({ metrics });
+    await updateProjectMetricsSnapshot(record.id, metrics).catch(() => {});
+    const refreshed = await getProjectPublicById(record.id).catch(() => null);
+    if (refreshed) {
+      broadcastEvent({ type: 'project:updated', payload: refreshed });
+    }
+    res.json({ metrics, project: refreshed });
   });
 
   app.post('/api/projects/test-connection', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -665,6 +699,13 @@ async function startServer() {
       return;
     }
 
+    const rpcNameCheck = normalizeMetricsRpcName(body.metrics_rpc_name);
+    if (!rpcNameCheck.ok) {
+      res.status(400).json({ error: rpcNameCheck.error });
+      return;
+    }
+    const databaseLimitMb = normalizeDatabaseLimitMb(body.database_limit_mb);
+
     try {
       const triggerMode: TriggerMode = VALID_MODES.includes(body.trigger_mode)
         ? body.trigger_mode
@@ -699,6 +740,8 @@ async function startServer() {
         latency_threshold_ms: latencyThresholdMs,
         color_tag: colorTag,
         webhook_secret: generateWebhookSecret(),
+        metrics_rpc_name: rpcNameCheck.value,
+        database_limit_mb: databaseLimitMb,
         next_run_at: isActive ? computeNextRunIso(scheduleMinutes) : null,
       });
 
@@ -808,6 +851,17 @@ async function startServer() {
     }
     if (body.regenerate_webhook_secret === true) {
       updates.webhook_secret = generateWebhookSecret();
+    }
+    if (body.metrics_rpc_name !== undefined) {
+      const rpcCheck = normalizeMetricsRpcName(body.metrics_rpc_name);
+      if (!rpcCheck.ok) {
+        res.status(400).json({ error: rpcCheck.error });
+        return;
+      }
+      updates.metrics_rpc_name = rpcCheck.value;
+    }
+    if (body.database_limit_mb !== undefined) {
+      updates.database_limit_mb = normalizeDatabaseLimitMb(body.database_limit_mb);
     }
 
     const effectiveActive = updates.is_active ?? Boolean(existing.is_active);

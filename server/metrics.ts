@@ -7,7 +7,9 @@ export interface ProjectUsageMetrics {
   project_ref: string | null;
   fetched_at: string;
   key_privilege: 'secret' | 'publishable' | 'unknown';
+  metrics_rpc_name: string;
   rpc_installed: boolean;
+  rpc_error?: string | null;
   database_size_mb: number | null;
   database_limit_mb: number;
   monthly_active_users: number | null;
@@ -23,6 +25,14 @@ export interface ProjectUsageMetrics {
   log_query_limit_gb: number;
   platform_billing_note: string;
   error: string | null;
+}
+
+export function resolveSafeRpcName(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  if (/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return 'supapulse_get_project_metrics';
 }
 
 function extractProjectRef(supabaseUrl: string): string | null {
@@ -126,15 +136,22 @@ export async function collectProjectUsageMetrics(
 ): Promise<ProjectUsageMetrics> {
   const projectRef = extractProjectRef(record.supabase_url);
   const fetchedAt = new Date().toISOString();
+  const rpcName = resolveSafeRpcName(record.metrics_rpc_name);
+  const dbLimitMb =
+    typeof record.database_limit_mb === 'number' && record.database_limit_mb >= 50
+      ? record.database_limit_mb
+      : 500;
 
   const base: ProjectUsageMetrics = {
     project_id: record.id,
     project_ref: projectRef,
     fetched_at: fetchedAt,
     key_privilege: 'unknown',
+    metrics_rpc_name: rpcName,
     rpc_installed: false,
+    rpc_error: null,
     database_size_mb: null,
-    database_limit_mb: 500,
+    database_limit_mb: dbLimitMb,
     monthly_active_users: null,
     mau_limit: 50000,
     file_storage_gb: null,
@@ -170,7 +187,7 @@ export async function collectProjectUsageMetrics(
 
   // 1. Prefer real single-shot RPC if installed on target project
   try {
-    const { data, error } = await supabase.rpc('supapulse_get_project_metrics');
+    const { data, error } = await supabase.rpc(rpcName);
     if (!error && data && typeof data === 'object') {
       const payload = data as {
         db_size_bytes?: number | string;
@@ -188,8 +205,11 @@ export async function collectProjectUsageMetrics(
       base.file_storage_gb = Math.round((storageBytes / (1024 * 1024 * 1024)) * 100) / 100;
       return base;
     }
-  } catch {
-    // Fall back to direct Admin REST / Storage checks below
+    if (error) {
+      base.rpc_error = error.message;
+    }
+  } catch (err) {
+    base.rpc_error = err instanceof Error ? err.message : 'ไม่สามารถเรียกฟังก์ชัน SQL RPC ได้';
   }
 
   // 2. Fallback when RPC isn't installed yet (requires secret / service_role key)

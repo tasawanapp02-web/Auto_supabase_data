@@ -590,6 +590,27 @@ async function listDirectProjects(): Promise<SupabaseProject[]> {
       latency_threshold_ms: Number(row.latency_threshold_ms),
       color_tag: String(row.color_tag),
       webhook_secret: String(row.webhook_secret),
+      metrics_rpc_name: row.metrics_rpc_name
+        ? String(row.metrics_rpc_name)
+        : 'supapulse_get_project_metrics',
+      database_limit_mb:
+        row.database_limit_mb !== null && row.database_limit_mb !== undefined
+          ? Number(row.database_limit_mb) || 500
+          : 500,
+      last_db_size_mb:
+        row.last_db_size_mb !== null && row.last_db_size_mb !== undefined
+          ? Number(row.last_db_size_mb)
+          : null,
+      last_mau_count:
+        row.last_mau_count !== null && row.last_mau_count !== undefined
+          ? Number(row.last_mau_count)
+          : null,
+      last_storage_mb:
+        row.last_storage_mb !== null && row.last_storage_mb !== undefined
+          ? Number(row.last_storage_mb)
+          : null,
+      metrics_rpc_installed: Boolean(row.metrics_rpc_installed),
+      metrics_updated_at: row.metrics_updated_at ? String(row.metrics_updated_at) : null,
       last_triggered_at: row.last_triggered_at ? String(row.last_triggered_at) : null,
       last_status: row.last_status ? (String(row.last_status) as LogStatus) : null,
       last_latency_ms:
@@ -719,7 +740,17 @@ async function executeDirectProjectTrigger(projectId: string, source: TriggerSou
   return { log: newLog, project: updatedProject, notification: createdNotification };
 }
 
-function buildMetricsFromDirect(project: SupabaseProject, apiKey?: string): Promise<ProjectUsageMetrics> {
+function resolveDirectRpcName(raw?: string | null): string {
+  const trimmed = (raw ?? '').trim();
+  return /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(trimmed)
+    ? trimmed
+    : 'supapulse_get_project_metrics';
+}
+
+async function buildMetricsFromDirect(
+  project: SupabaseProject,
+  fallbackKey?: string
+): Promise<ProjectUsageMetrics> {
   const refMatch = (() => {
     try {
       const u = new URL(project.supabase_url);
@@ -730,14 +761,39 @@ function buildMetricsFromDirect(project: SupabaseProject, apiKey?: string): Prom
     }
   })();
 
+  const rpcName = resolveDirectRpcName(project.metrics_rpc_name);
+  const dbLimitMb =
+    typeof project.database_limit_mb === 'number' && project.database_limit_mb >= 50
+      ? project.database_limit_mb
+      : 500;
+
+  let activeKey = fallbackKey || '';
+  try {
+    const primaryClient = getDirectSupabaseClient();
+    const { data: rec } = await primaryClient
+      .from('supapulse_projects')
+      .select('api_key_encrypted')
+      .eq('id', project.id)
+      .maybeSingle();
+    const rawEnc = rec?.api_key_encrypted ? String(rec.api_key_encrypted) : '';
+    if (rawEnc.startsWith('plain:') && rawEnc.slice(6).trim()) {
+      activeKey = rawEnc.slice(6).trim();
+    }
+  } catch {
+    // Use fallbackKey
+  }
+
+  const fetchedAt = new Date().toISOString();
   const base: ProjectUsageMetrics = {
     project_id: project.id,
     project_ref: refMatch,
-    fetched_at: new Date().toISOString(),
-    key_privilege: apiKey?.startsWith('eyJ') ? 'secret' : 'publishable',
+    fetched_at: fetchedAt,
+    key_privilege: activeKey.startsWith('eyJ') || activeKey.startsWith('sb_secret_') ? 'secret' : 'publishable',
+    metrics_rpc_name: rpcName,
     rpc_installed: false,
+    rpc_error: null,
     database_size_mb: null,
-    database_limit_mb: 500,
+    database_limit_mb: dbLimitMb,
     monthly_active_users: null,
     mau_limit: 50000,
     file_storage_gb: null,
@@ -754,33 +810,53 @@ function buildMetricsFromDirect(project: SupabaseProject, apiKey?: string): Prom
     error: null,
   };
 
-  if (!apiKey) return Promise.resolve(base);
+  if (!activeKey) return base;
 
-  const client = createClient(project.supabase_url, apiKey, {
+  const client = createClient(project.supabase_url, activeKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  return Promise.resolve(client.rpc('supapulse_get_project_metrics')).then(
-    ({ data, error }) => {
-      if (!error && data && typeof data === 'object') {
-        const payload = data as {
-          db_size_bytes?: number | string;
-          monthly_active_users?: number | string;
-          storage_bytes?: number | string;
-        };
-        const dbBytes = Number(payload.db_size_bytes ?? 0);
-        const storageBytes = Number(payload.storage_bytes ?? 0);
-        const mauCount = Number(payload.monthly_active_users ?? 0);
-        base.rpc_installed = true;
-        base.database_size_mb = Math.round((dbBytes / (1024 * 1024)) * 10) / 10;
-        base.monthly_active_users = Number.isFinite(mauCount) ? mauCount : 0;
-        base.file_storage_mb = Math.round((storageBytes / (1024 * 1024)) * 100) / 100;
-        base.file_storage_gb = Math.round((storageBytes / (1024 * 1024 * 1024)) * 100) / 100;
+  try {
+    const { data, error } = await client.rpc(rpcName);
+    if (!error && data && typeof data === 'object') {
+      const payload = data as {
+        db_size_bytes?: number | string;
+        monthly_active_users?: number | string;
+        storage_bytes?: number | string;
+      };
+      const dbBytes = Number(payload.db_size_bytes ?? 0);
+      const storageBytes = Number(payload.storage_bytes ?? 0);
+      const mauCount = Number(payload.monthly_active_users ?? 0);
+      base.rpc_installed = true;
+      base.database_size_mb = Math.round((dbBytes / (1024 * 1024)) * 10) / 10;
+      base.monthly_active_users = Number.isFinite(mauCount) ? mauCount : 0;
+      base.file_storage_mb = Math.round((storageBytes / (1024 * 1024)) * 100) / 100;
+      base.file_storage_gb = Math.round((storageBytes / (1024 * 1024 * 1024)) * 100) / 100;
+
+      // Persist snapshot to supapulse_projects (ignore PGRST204 if new columns not yet added)
+      try {
+        const primaryClient = getDirectSupabaseClient();
+        await primaryClient
+          .from('supapulse_projects')
+          .update({
+            last_db_size_mb: base.database_size_mb,
+            last_mau_count: base.monthly_active_users,
+            last_storage_mb: base.file_storage_mb,
+            metrics_rpc_installed: true,
+            metrics_updated_at: fetchedAt,
+          })
+          .eq('id', project.id);
+      } catch {
+        // non-fatal
       }
-      return base;
-    },
-    () => base
-  );
+    } else if (error) {
+      base.rpc_error = error.message;
+    }
+  } catch (err) {
+    base.rpc_error = err instanceof Error ? err.message : 'ไม่สามารถเรียกฟังก์ชัน SQL RPC ได้';
+  }
+
+  return base;
 }
 
 /* ---------------- Auto Scheduler for Static Direct Supabase Mode ---------------- */
@@ -1167,6 +1243,23 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         }
       }
 
+      const rawRpcName = typeof body.metrics_rpc_name === 'string' ? body.metrics_rpc_name.trim() : '';
+      const cleanRpcName = rawRpcName || 'supapulse_get_project_metrics';
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(cleanRpcName)) {
+        return jsonResponse(
+          {
+            error:
+              'ชื่อฟังก์ชัน SQL RPC ต้องประกอบด้วยตัวอักษรภาษาอังกฤษ ตัวเลข หรือ _ เท่านั้น (ไม่เกิน 63 ตัวอักษร)',
+          },
+          400
+        );
+      }
+      const rawLimitMb = Number(body.database_limit_mb ?? 500);
+      const cleanLimitMb =
+        Number.isFinite(rawLimitMb) && rawLimitMb > 0
+          ? Math.max(50, Math.min(Math.round(rawLimitMb), 10_000_000))
+          : 500;
+
       const supabase = getDirectSupabaseClient();
       const insertPayload: Record<string, unknown> = {
         id,
@@ -1186,21 +1279,38 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         latency_threshold_ms: Math.max(200, Math.min(Number(body.latency_threshold_ms ?? 2500) || 2500, 30000)),
         color_tag: String(body.color_tag || '#10B981'),
         webhook_secret: randomHex(24),
+        metrics_rpc_name: cleanRpcName,
+        database_limit_mb: cleanLimitMb,
         next_run_at: isActive ? computeNextRunIso(scheduleMinutes) : null,
         created_at: nowIso,
         updated_at: nowIso,
       };
       let { error } = await supabase.from('supapulse_projects').insert(insertPayload);
-      if (error && (error.code === 'PGRST204' || error.message.includes('app_page_url'))) {
-        if (!cleanPageUrl) {
-          const { app_page_url: _omitted, ...legacyPayload } = insertPayload;
+      if (
+        error &&
+        (error.code === 'PGRST204' ||
+          error.message.includes('app_page_url') ||
+          error.message.includes('metrics_rpc_name') ||
+          error.message.includes('database_limit_mb'))
+      ) {
+        const hasCustomExtended =
+          Boolean(cleanPageUrl) ||
+          cleanRpcName !== 'supapulse_get_project_metrics' ||
+          cleanLimitMb !== 500;
+        if (!hasCustomExtended) {
+          const {
+            app_page_url: _p,
+            metrics_rpc_name: _r,
+            database_limit_mb: _l,
+            ...legacyPayload
+          } = insertPayload;
           const retry = await supabase.from('supapulse_projects').insert(legacyPayload);
           error = retry.error;
         } else {
           return jsonResponse(
             {
               error:
-                'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';',
+                "ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ใหม่สำหรับเก็บข้อมูล กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics', ADD COLUMN IF NOT EXISTS database_limit_mb INTEGER NOT NULL DEFAULT 500;",
             },
             400
           );
@@ -1237,7 +1347,12 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       const list = await listDirectProjects();
       const found = list.find((p) => p.id === id);
       if (!found) return jsonResponse({ error: 'ไม่พบฐานข้อมูล' }, 404);
-      return jsonResponse({ metrics: await buildMetricsFromDirect(found, directSupabaseKey) });
+      const metrics = await buildMetricsFromDirect(found, directSupabaseKey);
+      const refreshedList = await listDirectProjects();
+      return jsonResponse({
+        metrics,
+        project: refreshedList.find((p) => p.id === id) ?? found,
+      });
     }
 
     if (pathname.startsWith('/api/projects/') && pathname.endsWith('/trigger') && method === 'POST') {
@@ -1285,17 +1400,53 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       if (body.latency_threshold_ms !== undefined) updates.latency_threshold_ms = Number(body.latency_threshold_ms);
       if (body.color_tag !== undefined) updates.color_tag = String(body.color_tag);
       if (body.regenerate_webhook_secret) updates.webhook_secret = randomHex(24);
+      if (body.metrics_rpc_name !== undefined) {
+        const rpcName = String(body.metrics_rpc_name || '').trim() || 'supapulse_get_project_metrics';
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(rpcName)) {
+          return jsonResponse(
+            {
+              error:
+                'ชื่อฟังก์ชัน SQL RPC ต้องประกอบด้วยตัวอักษรภาษาอังกฤษ ตัวเลข หรือ _ เท่านั้น (ไม่เกิน 63 ตัวอักษร)',
+            },
+            400
+          );
+        }
+        updates.metrics_rpc_name = rpcName;
+      }
+      if (body.database_limit_mb !== undefined) {
+        const limitNum = Number(body.database_limit_mb);
+        updates.database_limit_mb =
+          Number.isFinite(limitNum) && limitNum > 0
+            ? Math.max(50, Math.min(Math.round(limitNum), 10_000_000))
+            : 500;
+      }
       let { error: updateErr } = await supabase.from('supapulse_projects').update(updates).eq('id', id);
-      if (updateErr && (updateErr.code === 'PGRST204' || updateErr.message.includes('app_page_url'))) {
-        if (!updates.app_page_url) {
-          const { app_page_url: _omitted, ...legacyUpdates } = updates;
+      if (
+        updateErr &&
+        (updateErr.code === 'PGRST204' ||
+          updateErr.message.includes('app_page_url') ||
+          updateErr.message.includes('metrics_rpc_name') ||
+          updateErr.message.includes('database_limit_mb'))
+      ) {
+        const hasCustomExtended =
+          Boolean(updates.app_page_url) ||
+          (updates.metrics_rpc_name !== undefined &&
+            updates.metrics_rpc_name !== 'supapulse_get_project_metrics') ||
+          (updates.database_limit_mb !== undefined && updates.database_limit_mb !== 500);
+        if (!hasCustomExtended) {
+          const {
+            app_page_url: _p,
+            metrics_rpc_name: _r,
+            database_limit_mb: _l,
+            ...legacyUpdates
+          } = updates;
           const retry = await supabase.from('supapulse_projects').update(legacyUpdates).eq('id', id);
           updateErr = retry.error;
         } else {
           return jsonResponse(
             {
               error:
-                'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';',
+                "ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ใหม่สำหรับเก็บข้อมูล กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics', ADD COLUMN IF NOT EXISTS database_limit_mb INTEGER NOT NULL DEFAULT 500;",
             },
             400
           );

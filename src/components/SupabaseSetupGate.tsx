@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   latency_threshold_ms INTEGER NOT NULL DEFAULT 2500,
   color_tag TEXT NOT NULL DEFAULT '#10B981',
   webhook_secret TEXT NOT NULL,
+  metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics',
+  database_limit_mb INTEGER NOT NULL DEFAULT 500,
+  last_db_size_mb DOUBLE PRECISION,
+  last_mau_count INTEGER,
+  last_storage_mb DOUBLE PRECISION,
+  metrics_rpc_installed BOOLEAN NOT NULL DEFAULT FALSE,
+  metrics_updated_at TIMESTAMPTZ,
   last_triggered_at TIMESTAMPTZ,
   last_status TEXT,
   last_latency_ms INTEGER,
@@ -58,7 +65,14 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
 );
 
 ALTER TABLE public.supapulse_projects
-  ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics',
+  ADD COLUMN IF NOT EXISTS database_limit_mb INTEGER NOT NULL DEFAULT 500,
+  ADD COLUMN IF NOT EXISTS last_db_size_mb DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS last_mau_count INTEGER,
+  ADD COLUMN IF NOT EXISTS last_storage_mb DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS metrics_rpc_installed BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS metrics_updated_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS public.supapulse_trigger_logs (
   id TEXT PRIMARY KEY,

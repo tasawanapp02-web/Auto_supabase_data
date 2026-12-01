@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import {
+  Check,
+  Copy,
   Database,
   Edit3,
   ExternalLink,
@@ -37,6 +39,10 @@ interface DatabaseCardsProps {
   onEdit: (project: SupabaseProject) => void;
   onOpenSqlSetup: (projectId: string) => void;
   onUpdateSecretKey: (projectId: string, secretKey: string) => Promise<void>;
+  onSaveMetricsConfig: (
+    projectId: string,
+    config: { metrics_rpc_name: string; database_limit_mb: number }
+  ) => Promise<void>;
 }
 
 interface QuotaRowProps {
@@ -89,12 +95,98 @@ export function DatabaseCards({
   onEdit,
   onOpenSqlSetup,
   onUpdateSecretKey,
+  onSaveMetricsConfig,
 }: DatabaseCardsProps) {
   const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
   const [showSecrets, setShowSecrets] = useState<Record<string, boolean>>({});
   const [savingSecretId, setSavingSecretId] = useState<string | null>(null);
   const [secretErrors, setSecretErrors] = useState<Record<string, string>>({});
   const [expandedSecretForm, setExpandedSecretForm] = useState<Record<string, boolean>>({});
+
+  const [expandedRpcForm, setExpandedRpcForm] = useState<Record<string, boolean>>({});
+  const [rpcNameInputs, setRpcNameInputs] = useState<Record<string, string>>({});
+  const [dbLimitInputs, setDbLimitInputs] = useState<Record<string, string>>({});
+  const [savingRpcId, setSavingRpcId] = useState<string | null>(null);
+  const [rpcErrors, setRpcErrors] = useState<Record<string, string>>({});
+  const [copiedRpcId, setCopiedRpcId] = useState<string>('');
+
+  function buildRpcSqlSnippet(rpcName: string): string {
+    const clean = rpcName.trim() || 'supapulse_get_project_metrics';
+    return `CREATE OR REPLACE FUNCTION public.${clean}()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, storage
+AS $$
+DECLARE
+  db_bytes BIGINT := 0;
+  mau_count BIGINT := 0;
+  storage_bytes BIGINT := 0;
+BEGIN
+  SELECT COALESCE(pg_database_size(current_database()), 0) INTO db_bytes;
+  BEGIN
+    SELECT COUNT(*) INTO mau_count FROM auth.users WHERE last_sign_in_at >= date_trunc('month', NOW());
+  EXCEPTION WHEN OTHERS THEN
+    mau_count := 0;
+  END;
+  BEGIN
+    SELECT COALESCE(SUM((metadata->>'size')::bigint), 0) INTO storage_bytes FROM storage.objects;
+  EXCEPTION WHEN OTHERS THEN
+    storage_bytes := 0;
+  END;
+  RETURN jsonb_build_object(
+    'db_size_bytes', db_bytes,
+    'monthly_active_users', mau_count,
+    'storage_bytes', storage_bytes,
+    'collected_at', NOW()
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.${clean}() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.${clean}() TO service_role;`;
+  }
+
+  async function handleCopyRpcSql(projectId: string, rpcName: string) {
+    await navigator.clipboard.writeText(buildRpcSqlSnippet(rpcName));
+    setCopiedRpcId(projectId);
+    setTimeout(() => setCopiedRpcId(''), 1800);
+  }
+
+  async function handleSaveRpcConfig(e: FormEvent, proj: SupabaseProject) {
+    e.preventDefault();
+    const rpcName =
+      (rpcNameInputs[proj.id] ?? proj.metrics_rpc_name ?? 'supapulse_get_project_metrics').trim() ||
+      'supapulse_get_project_metrics';
+    const limitMb = Math.max(
+      50,
+      Number(dbLimitInputs[proj.id] ?? proj.database_limit_mb ?? 500) || 500
+    );
+
+    setRpcErrors((prev) => ({ ...prev, [proj.id]: '' }));
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(rpcName)) {
+      setRpcErrors((prev) => ({
+        ...prev,
+        [proj.id]: 'ชื่อฟังก์ชัน SQL RPC ต้องเป็นตัวอักษรภาษาอังกฤษ ตัวเลข หรือ _ เท่านั้น',
+      }));
+      return;
+    }
+
+    setSavingRpcId(proj.id);
+    try {
+      await onSaveMetricsConfig(proj.id, {
+        metrics_rpc_name: rpcName,
+        database_limit_mb: limitMb,
+      });
+    } catch (err) {
+      setRpcErrors((prev) => ({
+        ...prev,
+        [proj.id]: err instanceof Error ? err.message : 'บันทึกการตั้งค่า SQL RPC ไม่สำเร็จ',
+      }));
+    } finally {
+      setSavingRpcId(null);
+    }
+  }
 
   async function handleSaveSecret(e: FormEvent, projectId: string) {
     e.preventDefault();
@@ -198,31 +290,47 @@ export function DatabaseCards({
               : null;
           const m = metricsMap[proj.id];
 
+          const effectiveDbSizeMb =
+            m?.database_size_mb !== null && m?.database_size_mb !== undefined
+              ? m.database_size_mb
+              : proj.last_db_size_mb;
+          const effectiveDbLimitMb =
+            m?.database_limit_mb ?? proj.database_limit_mb ?? 500;
           const dbSizeText =
-            m?.database_size_mb !== null && m?.database_size_mb !== undefined
-              ? `${m.database_size_mb} / ${m.database_limit_mb} MB`
-              : `— / 500 MB`;
+            effectiveDbSizeMb !== null && effectiveDbSizeMb !== undefined
+              ? `${effectiveDbSizeMb} / ${effectiveDbLimitMb} MB`
+              : `— / ${effectiveDbLimitMb} MB`;
           const dbSizePct =
-            m?.database_size_mb !== null && m?.database_size_mb !== undefined
-              ? (m.database_size_mb / m.database_limit_mb) * 100
+            effectiveDbSizeMb !== null && effectiveDbSizeMb !== undefined
+              ? (effectiveDbSizeMb / effectiveDbLimitMb) * 100
               : null;
 
-          const mauText =
+          const effectiveMau =
             m?.monthly_active_users !== null && m?.monthly_active_users !== undefined
-              ? `${m.monthly_active_users.toLocaleString()} / ${m.mau_limit.toLocaleString()}`
+              ? m.monthly_active_users
+              : proj.last_mau_count;
+          const mauText =
+            effectiveMau !== null && effectiveMau !== undefined
+              ? `${effectiveMau.toLocaleString()} / ${(m?.mau_limit ?? 50000).toLocaleString()}`
               : `— / 50,000`;
           const mauPct =
-            m?.monthly_active_users !== null && m?.monthly_active_users !== undefined
-              ? (m.monthly_active_users / m.mau_limit) * 100
+            effectiveMau !== null && effectiveMau !== undefined
+              ? (effectiveMau / (m?.mau_limit ?? 50000)) * 100
               : null;
 
-          const storageText =
+          const effectiveStorageGb =
             m?.file_storage_gb !== null && m?.file_storage_gb !== undefined
-              ? `${m.file_storage_gb.toFixed(2)} / ${m.file_storage_limit_gb} GB`
+              ? m.file_storage_gb
+              : proj.last_storage_mb !== null && proj.last_storage_mb !== undefined
+                ? Math.round((proj.last_storage_mb / 1024) * 100) / 100
+                : null;
+          const storageText =
+            effectiveStorageGb !== null && effectiveStorageGb !== undefined
+              ? `${effectiveStorageGb.toFixed(2)} / ${m?.file_storage_limit_gb ?? 1} GB`
               : `— / 1 GB`;
           const storagePct =
-            m?.file_storage_gb !== null && m?.file_storage_gb !== undefined
-              ? (m.file_storage_gb / m.file_storage_limit_gb) * 100
+            effectiveStorageGb !== null && effectiveStorageGb !== undefined
+              ? (effectiveStorageGb / (m?.file_storage_limit_gb ?? 1)) * 100
               : null;
 
           const egressText =
@@ -509,18 +617,140 @@ export function DatabaseCards({
                     </form>
                   )}
 
-                  {m && !needsSecretKey && !m.rpc_installed && (
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-700 pt-1">
-                      <span className="truncate">
-                        รัน SQL RPC เพื่อแสดง Database size จริง
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onOpenSqlSetup(proj.id)}
-                        className="font-semibold text-sky-700 hover:text-sky-800 whitespace-nowrap shrink-0"
-                      >
-                        ดู SQL
-                      </button>
+                  {m && !needsSecretKey && (
+                    <div className="pt-1 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span
+                          className={`truncate ${
+                            m.rpc_installed ? 'text-emerald-700 font-medium' : 'text-amber-700'
+                          }`}
+                        >
+                          {m.rpc_installed
+                            ? `RPC: ${m.metrics_rpc_name} (วัดขนาด DB จริงแล้ว)`
+                            : 'รัน SQL RPC เพื่อแสดง Database size จริง'}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedRpcForm((prev) => ({
+                                ...prev,
+                                [proj.id]: !prev[proj.id],
+                              }))
+                            }
+                            className="font-semibold text-emerald-700 hover:text-emerald-800 whitespace-nowrap"
+                          >
+                            {expandedRpcForm[proj.id] ? 'ซ่อนช่อง RPC' : 'ตั้งค่า RPC'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenSqlSetup(proj.id)}
+                            className="font-semibold text-sky-700 hover:text-sky-800 whitespace-nowrap"
+                          >
+                            ดู SQL
+                          </button>
+                        </div>
+                      </div>
+
+                      {expandedRpcForm[proj.id] && (
+                        <form
+                          onSubmit={(e) => void handleSaveRpcConfig(e, proj)}
+                          className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2"
+                        >
+                          <div className="text-[11px] text-slate-600 leading-relaxed">
+                            ต้องใช้: <span className="font-semibold text-slate-800">1) Secret Key</span> +{' '}
+                            <span className="font-semibold text-slate-800">2) ฟังก์ชัน SQL RPC</span> ใน Supabase SQL Editor
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <div className="col-span-2">
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                ชื่อ SQL RPC Function
+                              </label>
+                              <input
+                                type="text"
+                                value={
+                                  rpcNameInputs[proj.id] ??
+                                  proj.metrics_rpc_name ??
+                                  'supapulse_get_project_metrics'
+                                }
+                                onChange={(e) =>
+                                  setRpcNameInputs((prev) => ({
+                                    ...prev,
+                                    [proj.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="supapulse_get_project_metrics"
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-mono text-slate-900 focus:border-emerald-500 focus:outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                                โควต้า (MB)
+                              </label>
+                              <input
+                                type="number"
+                                min={50}
+                                max={10000000}
+                                value={
+                                  dbLimitInputs[proj.id] ?? String(proj.database_limit_mb || 500)
+                                }
+                                onChange={(e) =>
+                                  setDbLimitInputs((prev) => ({
+                                    ...prev,
+                                    [proj.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-mono tabular-nums text-slate-900 focus:border-emerald-500 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyRpcSql(
+                                  proj.id,
+                                  rpcNameInputs[proj.id] ??
+                                    proj.metrics_rpc_name ??
+                                    'supapulse_get_project_metrics'
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700 hover:text-sky-800 whitespace-nowrap"
+                            >
+                              {copiedRpcId === proj.id ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-600" /> คัดลอก SQL แล้ว
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" /> คัดลอก SQL RPC
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="submit"
+                              disabled={savingRpcId === proj.id}
+                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                            >
+                              {savingRpcId === proj.id && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              บันทึก &amp; รัน RPC
+                            </button>
+                          </div>
+
+                          {m.rpc_error && !m.rpc_installed && (
+                            <p className="text-[10px] text-amber-700 break-words">
+                              สถานะ RPC: {m.rpc_error}
+                            </p>
+                          )}
+                          {rpcErrors[proj.id] && (
+                            <p className="text-[11px] text-rose-600">{rpcErrors[proj.id]}</p>
+                          )}
+                        </form>
+                      )}
                     </div>
                   )}
                 </div>

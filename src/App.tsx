@@ -219,12 +219,20 @@ export default function App() {
       try {
         const res = await authFetch(`/api/projects/${projectId}/metrics`);
         if (res.ok) {
-          const data = (await res.json()) as { metrics?: ProjectUsageMetrics };
+          const data = (await res.json()) as {
+            metrics?: ProjectUsageMetrics;
+            project?: SupabaseProject | null;
+          };
           if (data.metrics) {
             setMetricsMap((prev) => ({
               ...prev,
               [data.metrics!.project_id]: data.metrics!,
             }));
+          }
+          if (data.project) {
+            setProjects((prev) =>
+              prev.map((p) => (p.id === projectId ? (data.project as SupabaseProject) : p))
+            );
           }
         }
       } finally {
@@ -496,6 +504,27 @@ export default function App() {
     }
     await fetchSingleProjectMetrics(projectId);
     await fetchAuthAuditData();
+  }
+
+  async function handleSaveMetricsConfig(
+    projectId: string,
+    config: { metrics_rpc_name: string; database_limit_mb: number }
+  ) {
+    const res = await authFetch(`/api/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'บันทึกการตั้งค่า SQL RPC ไม่สำเร็จ');
+    }
+    if (data.project) {
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? (data.project as SupabaseProject) : p))
+      );
+    }
+    await fetchSingleProjectMetrics(projectId);
   }
 
   async function handleMarkNotificationRead(id: string) {
@@ -814,6 +843,7 @@ export default function App() {
                       setActiveTab('setup');
                     }}
                     onUpdateSecretKey={handleUpdateSecretKey}
+                    onSaveMetricsConfig={handleSaveMetricsConfig}
                   />
 
                   {/* Live Logs Preview */}
@@ -850,6 +880,7 @@ export default function App() {
                     setActiveTab('setup');
                   }}
                   onUpdateSecretKey={handleUpdateSecretKey}
+                  onSaveMetricsConfig={handleSaveMetricsConfig}
                 />
               )}
 
@@ -935,6 +966,7 @@ export default function App() {
         onClose={() => setInspectedProjectId(null)}
         onRefreshMetrics={fetchSingleProjectMetrics}
         onUpdateSecretKey={handleUpdateSecretKey}
+        onSaveMetricsConfig={handleSaveMetricsConfig}
         onTriggerNow={handleTriggerNow}
         onToggleActive={handleToggleActive}
         onEdit={(proj) => {

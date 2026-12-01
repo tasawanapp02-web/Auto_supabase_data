@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Code2,
@@ -39,6 +39,10 @@ interface DatabaseDetailDrawerProps {
   onClose: () => void;
   onRefreshMetrics: (projectId: string) => Promise<void>;
   onUpdateSecretKey: (projectId: string, secretKey: string) => Promise<void>;
+  onSaveMetricsConfig: (
+    projectId: string,
+    config: { metrics_rpc_name: string; database_limit_mb: number }
+  ) => Promise<void>;
   onTriggerNow: (id: string) => Promise<void>;
   onToggleActive: (project: SupabaseProject) => Promise<void>;
   onEdit: (project: SupabaseProject) => void;
@@ -47,7 +51,9 @@ interface DatabaseDetailDrawerProps {
   onOpenSetupCode: (projectId: string, codeTab?: 'edge' | 'sql' | 'github') => void;
 }
 
-const METRICS_RPC_SQL = `CREATE OR REPLACE FUNCTION public.supapulse_get_project_metrics()
+function buildMetricsRpcSql(rpcName: string): string {
+  const cleanName = rpcName.trim() || 'supapulse_get_project_metrics';
+  return `CREATE OR REPLACE FUNCTION public.${cleanName}()
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -78,8 +84,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.supapulse_get_project_metrics() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supapulse_get_project_metrics() TO service_role;`;
+REVOKE ALL ON FUNCTION public.${cleanName}() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.${cleanName}() TO service_role;`;
+}
 
 function DrawerQuotaRow({
   label,
@@ -130,6 +137,7 @@ export function DatabaseDetailDrawer({
   onClose,
   onRefreshMetrics,
   onUpdateSecretKey,
+  onSaveMetricsConfig,
   onTriggerNow,
   onToggleActive,
   onEdit,
@@ -143,8 +151,28 @@ export function DatabaseDetailDrawer({
   const [savingSecret, setSavingSecret] = useState(false);
   const [secretError, setSecretError] = useState('');
   const [showSqlPreview, setShowSqlPreview] = useState(false);
+  const [rpcNameInput, setRpcNameInput] = useState(
+    project?.metrics_rpc_name || 'supapulse_get_project_metrics'
+  );
+  const [dbLimitInput, setDbLimitInput] = useState(String(project?.database_limit_mb || 500));
+  const [savingRpc, setSavingRpc] = useState(false);
+  const [rpcError, setRpcError] = useState('');
+
+  useEffect(() => {
+    if (!project) return;
+    setRpcNameInput(project.metrics_rpc_name || 'supapulse_get_project_metrics');
+    setDbLimitInput(String(project.database_limit_mb || 500));
+    setRpcError('');
+  }, [project]);
 
   if (!project) return null;
+
+  const metricsRpcSql = buildMetricsRpcSql(rpcNameInput);
+  const effectiveDbSizeMb =
+    metrics?.database_size_mb !== null && metrics?.database_size_mb !== undefined
+      ? metrics.database_size_mb
+      : project.last_db_size_mb;
+  const effectiveDbLimitMb = metrics?.database_limit_mb ?? project.database_limit_mb ?? 500;
 
   const projectLogs = logs.filter((l) => l.project_id === project.id).slice(0, 10);
   const webhookUrl = `${window.location.origin}/api/webhooks/supabase/${project.id}`;
@@ -182,6 +210,31 @@ export function DatabaseDetailDrawer({
       setSecretError(err instanceof Error ? err.message : 'บันทึก Secret Key ไม่สำเร็จ');
     } finally {
       setSavingSecret(false);
+    }
+  }
+
+  async function handleSaveRpcConfig(e: FormEvent) {
+    e.preventDefault();
+    if (!project) return;
+    const cleanRpc = rpcNameInput.trim() || 'supapulse_get_project_metrics';
+    const limitMb = Math.max(50, Number(dbLimitInput) || 500);
+    setRpcError('');
+
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(cleanRpc)) {
+      setRpcError('ชื่อฟังก์ชัน SQL RPC ต้องประกอบด้วยตัวอักษรภาษาอังกฤษ ตัวเลข หรือ _ เท่านั้น');
+      return;
+    }
+
+    setSavingRpc(true);
+    try {
+      await onSaveMetricsConfig(project.id, {
+        metrics_rpc_name: cleanRpc,
+        database_limit_mb: limitMb,
+      });
+    } catch (err) {
+      setRpcError(err instanceof Error ? err.message : 'บันทึกการตั้งค่า SQL RPC ไม่สำเร็จ');
+    } finally {
+      setSavingRpc(false);
     }
   }
 
@@ -327,19 +380,21 @@ export function DatabaseDetailDrawer({
                 <DrawerQuotaRow
                   label="Database size"
                   valueText={
-                    metrics?.database_size_mb !== null && metrics?.database_size_mb !== undefined
-                      ? `${metrics.database_size_mb} / ${metrics.database_limit_mb} MB`
-                      : '— / 500 MB'
+                    effectiveDbSizeMb !== null && effectiveDbSizeMb !== undefined
+                      ? `${effectiveDbSizeMb} / ${effectiveDbLimitMb} MB`
+                      : `— / ${effectiveDbLimitMb} MB`
                   }
                   percent={
-                    metrics?.database_size_mb !== null && metrics?.database_size_mb !== undefined
-                      ? (metrics.database_size_mb / metrics.database_limit_mb) * 100
+                    effectiveDbSizeMb !== null && effectiveDbSizeMb !== undefined
+                      ? (effectiveDbSizeMb / effectiveDbLimitMb) * 100
                       : null
                   }
                   note={
                     metrics?.rpc_installed
-                      ? 'วัดจริงจาก pg_database_size()'
-                      : 'รัน SQL RPC supapulse_get_project_metrics เพื่อวัดขนาดจริง'
+                      ? `วัดจริงจาก ${metrics.metrics_rpc_name}()`
+                      : project.metrics_updated_at && effectiveDbSizeMb !== null
+                        ? `บันทึกล่าสุด ${formatThaiDateTime(project.metrics_updated_at)}`
+                        : `รัน SQL RPC ${project.metrics_rpc_name || 'supapulse_get_project_metrics'} เพื่อวัดขนาดจริง`
                   }
                 />
                 <DrawerQuotaRow
@@ -470,7 +525,7 @@ export function DatabaseDetailDrawer({
                       <span>รัน SQL นี้ใน Supabase SQL Editor เพื่อดึง Database size จริง</span>
                       <button
                         type="button"
-                        onClick={() => void handleCopy('metrics_sql', METRICS_RPC_SQL)}
+                        onClick={() => void handleCopy('metrics_sql', metricsRpcSql)}
                         className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:text-emerald-800"
                       >
                         {copiedField === 'metrics_sql' ? (
@@ -485,10 +540,77 @@ export function DatabaseDetailDrawer({
                       </button>
                     </div>
                     <pre className="max-h-48 overflow-auto rounded-xl bg-slate-950 text-slate-100 p-3 text-[11px] font-mono leading-relaxed">
-                      <code>{METRICS_RPC_SQL}</code>
+                      <code>{metricsRpcSql}</code>
                     </pre>
                   </div>
                 )}
+              </form>
+
+              {/* SQL RPC Name & Database Size Quota Storage Form */}
+              <form
+                onSubmit={(e) => void handleSaveRpcConfig(e)}
+                className="pt-3 border-t border-slate-100 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    ช่องเก็บข้อมูล SQL RPC และโควต้า Database size
+                  </span>
+                  {project.metrics_updated_at && (
+                    <span className="text-[11px] text-slate-400 font-mono">
+                      อัปเดต: {formatThaiDateTime(project.metrics_updated_at)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] text-slate-500 mb-1">
+                      ชื่อฟังก์ชัน SQL RPC
+                    </label>
+                    <input
+                      type="text"
+                      value={rpcNameInput}
+                      onChange={(e) => setRpcNameInput(e.target.value)}
+                      placeholder="supapulse_get_project_metrics"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-900 focus:bg-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-1">
+                      โควต้าสูงสุด (MB)
+                    </label>
+                    <input
+                      type="number"
+                      min={50}
+                      max={10000000}
+                      step={50}
+                      value={dbLimitInput}
+                      onChange={(e) => setDbLimitInput(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:bg-white focus:border-emerald-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500">
+                    ต้องใช้: 1) Secret Key (service_role) + 2) รัน SQL RPC ใน SQL Editor
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={savingRpc}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {savingRpc && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    บันทึกและรัน SQL RPC
+                  </button>
+                </div>
+
+                {metrics?.rpc_error && !metrics.rpc_installed && (
+                  <p className="text-[11px] text-amber-700 break-words">
+                    สถานะ RPC: {metrics.rpc_error}
+                  </p>
+                )}
+                {rpcError && <p className="text-xs text-rose-600">{rpcError}</p>}
               </form>
 
               {metrics?.platform_billing_note && (

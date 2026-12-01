@@ -24,6 +24,8 @@ export interface ProjectFormValues {
   notify_on_error: boolean;
   latency_threshold_ms: number;
   color_tag: string;
+  metrics_rpc_name: string;
+  database_limit_mb: number;
   trigger_immediately: boolean;
 }
 
@@ -57,6 +59,8 @@ export function ProjectModal({
   const [notifyOnError, setNotifyOnError] = useState(true);
   const [latencyThresholdMs, setLatencyThresholdMs] = useState(2500);
   const [colorTag, setColorTag] = useState(COLOR_OPTIONS[0]);
+  const [metricsRpcName, setMetricsRpcName] = useState('supapulse_get_project_metrics');
+  const [databaseLimitMb, setDatabaseLimitMb] = useState(500);
   const [triggerImmediately, setTriggerImmediately] = useState(true);
 
   const [submitting, setSubmitting] = useState(false);
@@ -90,6 +94,8 @@ export function ProjectModal({
       setNotifyOnError(editingProject.notify_on_error);
       setLatencyThresholdMs(editingProject.latency_threshold_ms);
       setColorTag(editingProject.color_tag);
+      setMetricsRpcName(editingProject.metrics_rpc_name || 'supapulse_get_project_metrics');
+      setDatabaseLimitMb(editingProject.database_limit_mb || 500);
       setTriggerImmediately(false);
     } else {
       setProjectName('');
@@ -106,6 +112,8 @@ export function ProjectModal({
       setNotifyOnError(true);
       setLatencyThresholdMs(2500);
       setColorTag(COLOR_OPTIONS[Math.floor(Math.random() * COLOR_OPTIONS.length)]);
+      setMetricsRpcName('supapulse_get_project_metrics');
+      setDatabaseLimitMb(500);
       setTriggerImmediately(true);
     }
   }, [open, editingProject]);
@@ -175,6 +183,8 @@ export function ProjectModal({
           notify_on_error: notifyOnError,
           latency_threshold_ms: latencyThresholdMs,
           color_tag: colorTag,
+          metrics_rpc_name: metricsRpcName.trim() || 'supapulse_get_project_metrics',
+          database_limit_mb: Math.max(50, Number(databaseLimitMb) || 500),
           trigger_immediately: triggerImmediately,
         },
         editingProject?.id
@@ -455,6 +465,42 @@ export function ProjectModal({
                   />
                 ))}
               </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-slate-200/90 bg-slate-50/70 p-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                ชื่อ SQL RPC Function วัด Database size จริง
+              </label>
+              <input
+                type="text"
+                value={metricsRpcName}
+                onChange={(e) => setMetricsRpcName(e.target.value)}
+                placeholder="supapulse_get_project_metrics"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                ต้องรันสร้างฟังก์ชันนี้ใน SQL Editor และใช้คู่กับ Secret Key (service_role)
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                โควต้า Database Size สูงสุด (MB)
+              </label>
+              <input
+                type="number"
+                min={50}
+                max={10000000}
+                step={50}
+                value={databaseLimitMb}
+                onChange={(e) => setDatabaseLimitMb(Number(e.target.value) || 500)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-emerald-500 focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                แผน Free = 500 MB, แผน Pro = 8000 MB ขึ้นไป
+              </p>
             </div>
           </div>
 

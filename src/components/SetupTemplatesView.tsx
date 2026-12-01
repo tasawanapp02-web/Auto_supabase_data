@@ -43,6 +43,7 @@ export function SetupTemplatesView({
       selectedProject.trigger_mode === 'edge_and_db')
       ? selectedProject.target_resource
       : 'auto-trigger-notify';
+  const metricsRpcName = selectedProject?.metrics_rpc_name || 'supapulse_get_project_metrics';
   const webhookUrl = `${originUrl}/api/webhooks/supabase/${projectId}`;
   const webhookSecret = selectedProject?.webhook_secret ?? 'YOUR_PROJECT_WEBHOOK_SECRET';
 
@@ -118,6 +119,7 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   project_name TEXT NOT NULL,
   operation_desc TEXT NOT NULL,
   project_email TEXT NOT NULL,
+  app_page_url TEXT NOT NULL DEFAULT '',
   supabase_url TEXT NOT NULL,
   api_key_encrypted TEXT NOT NULL,
   key_preview TEXT NOT NULL,
@@ -130,6 +132,13 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   latency_threshold_ms INTEGER NOT NULL DEFAULT 2500,
   color_tag TEXT NOT NULL DEFAULT '#10B981',
   webhook_secret TEXT NOT NULL,
+  metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics',
+  database_limit_mb INTEGER NOT NULL DEFAULT 500,
+  last_db_size_mb DOUBLE PRECISION,
+  last_mau_count INTEGER,
+  last_storage_mb DOUBLE PRECISION,
+  metrics_rpc_installed BOOLEAN NOT NULL DEFAULT FALSE,
+  metrics_updated_at TIMESTAMPTZ,
   last_triggered_at TIMESTAMPTZ,
   last_status TEXT,
   last_latency_ms INTEGER,
@@ -137,6 +146,16 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.supapulse_projects
+  ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics',
+  ADD COLUMN IF NOT EXISTS database_limit_mb INTEGER NOT NULL DEFAULT 500,
+  ADD COLUMN IF NOT EXISTS last_db_size_mb DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS last_mau_count INTEGER,
+  ADD COLUMN IF NOT EXISTS last_storage_mb DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS metrics_rpc_installed BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS metrics_updated_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS public.supapulse_trigger_logs (
   id TEXT PRIMARY KEY,
@@ -309,7 +328,7 @@ CREATE TRIGGER trg_app_users_notify
   AFTER INSERT OR UPDATE ON public.app_users
   FOR EACH ROW EXECUTE FUNCTION public.notify_supapulse_login_trigger();
 
-CREATE OR REPLACE FUNCTION public.supapulse_get_project_metrics()
+CREATE OR REPLACE FUNCTION public.${metricsRpcName}()
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -340,8 +359,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.supapulse_get_project_metrics() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supapulse_get_project_metrics() TO service_role;`;
+REVOKE ALL ON FUNCTION public.${metricsRpcName}() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.${metricsRpcName}() TO service_role;`;
 
   const githubActionCode = `# .github/workflows/supabase-auto-trigger.yml
 name: Supabase Auto-Trigger & Keep-Alive

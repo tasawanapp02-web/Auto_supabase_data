@@ -20,6 +20,13 @@ export interface SupabaseProject {
   latency_threshold_ms: number;
   color_tag: string;
   webhook_secret: string;
+  metrics_rpc_name: string;
+  database_limit_mb: number;
+  last_db_size_mb: number | null;
+  last_mau_count: number | null;
+  last_storage_mb: number | null;
+  metrics_rpc_installed: boolean;
+  metrics_updated_at: string | null;
   last_triggered_at: string | null;
   last_status: LogStatus | null;
   last_latency_ms: number | null;
@@ -137,7 +144,9 @@ export interface ProjectUsageMetrics {
   project_ref: string | null;
   fetched_at: string;
   key_privilege: 'secret' | 'publishable' | 'unknown';
+  metrics_rpc_name: string;
   rpc_installed: boolean;
+  rpc_error?: string | null;
   database_size_mb: number | null;
   database_limit_mb: number;
   monthly_active_users: number | null;

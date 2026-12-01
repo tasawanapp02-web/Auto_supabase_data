@@ -24,6 +24,13 @@ export interface ProjectRecord {
   latency_threshold_ms: number;
   color_tag: string;
   webhook_secret: string;
+  metrics_rpc_name?: string;
+  database_limit_mb?: number;
+  last_db_size_mb?: number | null;
+  last_mau_count?: number | null;
+  last_storage_mb?: number | null;
+  metrics_rpc_installed?: boolean;
+  metrics_updated_at?: string | null;
   last_triggered_at: string | null;
   last_status: LogStatus | null;
   last_latency_ms: number | null;
@@ -49,6 +56,13 @@ export interface ProjectPublic {
   latency_threshold_ms: number;
   color_tag: string;
   webhook_secret: string;
+  metrics_rpc_name: string;
+  database_limit_mb: number;
+  last_db_size_mb: number | null;
+  last_mau_count: number | null;
+  last_storage_mb: number | null;
+  metrics_rpc_installed: boolean;
+  metrics_updated_at: string | null;
   last_triggered_at: string | null;
   last_status: LogStatus | null;
   last_latency_ms: number | null;
@@ -327,6 +341,27 @@ export async function listProjectsPublic(): Promise<ProjectPublic[]> {
       latency_threshold_ms: Number(row.latency_threshold_ms),
       color_tag: String(row.color_tag),
       webhook_secret: String(row.webhook_secret),
+      metrics_rpc_name: row.metrics_rpc_name
+        ? String(row.metrics_rpc_name)
+        : 'supapulse_get_project_metrics',
+      database_limit_mb:
+        row.database_limit_mb !== null && row.database_limit_mb !== undefined
+          ? Number(row.database_limit_mb) || 500
+          : 500,
+      last_db_size_mb:
+        row.last_db_size_mb !== null && row.last_db_size_mb !== undefined
+          ? Number(row.last_db_size_mb)
+          : null,
+      last_mau_count:
+        row.last_mau_count !== null && row.last_mau_count !== undefined
+          ? Number(row.last_mau_count)
+          : null,
+      last_storage_mb:
+        row.last_storage_mb !== null && row.last_storage_mb !== undefined
+          ? Number(row.last_storage_mb)
+          : null,
+      metrics_rpc_installed: Boolean(row.metrics_rpc_installed),
+      metrics_updated_at: row.metrics_updated_at ? String(row.metrics_updated_at) : null,
       last_triggered_at: row.last_triggered_at ? String(row.last_triggered_at) : null,
       last_status: row.last_status ? (String(row.last_status) as LogStatus) : null,
       last_latency_ms:
@@ -379,6 +414,21 @@ export async function findProjectByUrl(supabaseUrl: string): Promise<ProjectReco
   return (data as ProjectRecord | null) ?? null;
 }
 
+const EXTENDED_PROJECT_SCHEMA_SQL =
+  "ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS metrics_rpc_name TEXT NOT NULL DEFAULT 'supapulse_get_project_metrics', ADD COLUMN IF NOT EXISTS database_limit_mb INTEGER NOT NULL DEFAULT 500, ADD COLUMN IF NOT EXISTS last_db_size_mb DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS last_mau_count INTEGER, ADD COLUMN IF NOT EXISTS last_storage_mb DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS metrics_rpc_installed BOOLEAN NOT NULL DEFAULT FALSE, ADD COLUMN IF NOT EXISTS metrics_updated_at TIMESTAMPTZ;";
+
+function isMissingExtendedProjectColumn(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const msg = error.message ?? '';
+  return (
+    error.code === 'PGRST204' ||
+    msg.includes('app_page_url') ||
+    msg.includes('metrics_rpc_name') ||
+    msg.includes('database_limit_mb') ||
+    msg.includes('last_db_size_mb')
+  );
+}
+
 export async function createProjectRecord(input: {
   id: string;
   project_name: string;
@@ -397,6 +447,8 @@ export async function createProjectRecord(input: {
   latency_threshold_ms: number;
   color_tag: string;
   webhook_secret: string;
+  metrics_rpc_name?: string;
+  database_limit_mb?: number;
   next_run_at: string | null;
 }): Promise<ProjectPublic> {
   const supabase = getClient();
@@ -404,18 +456,29 @@ export async function createProjectRecord(input: {
   const payload = {
     ...input,
     app_page_url: input.app_page_url ?? '',
+    metrics_rpc_name: input.metrics_rpc_name ?? 'supapulse_get_project_metrics',
+    database_limit_mb: input.database_limit_mb ?? 500,
     created_at: now,
     updated_at: now,
   };
   let { error } = await supabase.from('supapulse_projects').insert(payload);
-  if (error && (error.code === 'PGRST204' || error.message.includes('app_page_url'))) {
-    if (!payload.app_page_url) {
-      const { app_page_url: _omitted, ...legacyPayload } = payload;
+  if (isMissingExtendedProjectColumn(error)) {
+    const hasCustomExtended =
+      Boolean(payload.app_page_url) ||
+      payload.metrics_rpc_name !== 'supapulse_get_project_metrics' ||
+      payload.database_limit_mb !== 500;
+    if (!hasCustomExtended) {
+      const {
+        app_page_url: _p,
+        metrics_rpc_name: _r,
+        database_limit_mb: _l,
+        ...legacyPayload
+      } = payload;
       const retry = await supabase.from('supapulse_projects').insert(legacyPayload);
       error = retry.error;
     } else {
       throw new Error(
-        'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';'
+        `ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ใหม่สำหรับเก็บข้อมูล กรุณารันคำสั่ง SQL: ${EXTENDED_PROJECT_SCHEMA_SQL}`
       );
     }
   }
@@ -442,6 +505,8 @@ export async function updateProjectRecord(
     latency_threshold_ms: number;
     color_tag: string;
     webhook_secret: string;
+    metrics_rpc_name: string;
+    database_limit_mb: number;
     next_run_at: string | null;
   }>
 ): Promise<ProjectPublic | null> {
@@ -450,9 +515,19 @@ export async function updateProjectRecord(
     .from('supapulse_projects')
     .update({ ...updates, updated_at: new Date().toISOString() })
     .eq('id', id);
-  if (error && (error.code === 'PGRST204' || error.message.includes('app_page_url'))) {
-    if (!updates.app_page_url) {
-      const { app_page_url: _omitted, ...legacyUpdates } = updates;
+  if (isMissingExtendedProjectColumn(error)) {
+    const hasCustomExtended =
+      Boolean(updates.app_page_url) ||
+      (updates.metrics_rpc_name !== undefined &&
+        updates.metrics_rpc_name !== 'supapulse_get_project_metrics') ||
+      (updates.database_limit_mb !== undefined && updates.database_limit_mb !== 500);
+    if (!hasCustomExtended) {
+      const {
+        app_page_url: _p,
+        metrics_rpc_name: _r,
+        database_limit_mb: _l,
+        ...legacyUpdates
+      } = updates;
       const retry = await supabase
         .from('supapulse_projects')
         .update({ ...legacyUpdates, updated_at: new Date().toISOString() })
@@ -460,12 +535,35 @@ export async function updateProjectRecord(
       error = retry.error;
     } else {
       throw new Error(
-        'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';'
+        `ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ใหม่สำหรับเก็บข้อมูล กรุณารันคำสั่ง SQL: ${EXTENDED_PROJECT_SCHEMA_SQL}`
       );
     }
   }
   if (error) throw new Error(error.message);
   return getProjectPublicById(id);
+}
+
+export async function updateProjectMetricsSnapshot(
+  id: string,
+  snapshot: {
+    database_size_mb: number | null;
+    monthly_active_users: number | null;
+    file_storage_mb: number | null;
+    rpc_installed: boolean;
+    fetched_at: string;
+  }
+): Promise<void> {
+  const supabase = getClient();
+  const payload: Record<string, unknown> = {
+    last_mau_count: snapshot.monthly_active_users,
+    last_storage_mb: snapshot.file_storage_mb,
+    metrics_rpc_installed: snapshot.rpc_installed,
+    metrics_updated_at: snapshot.fetched_at,
+  };
+  if (snapshot.database_size_mb !== null) {
+    payload.last_db_size_mb = snapshot.database_size_mb;
+  }
+  await supabase.from('supapulse_projects').update(payload).eq('id', id);
 }
 
 export async function updateProjectExecutionStatus(
