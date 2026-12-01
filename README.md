@@ -47,13 +47,13 @@ npm start
    - เวิร์กโฟลว์รันด้วย Bash/curl โดยตรง (ไม่ใช้ `actions/checkout@v4` จึงไม่เกิดคำเตือน `Node.js 20 is deprecated` บน Job `trigger-supabase`)
    - รองรับโหมด `auto` (ทดสอบ Edge Function ก่อน และสลับไปใช้ REST Keep-Alive `/rest/v1/` อัตโนมัติเมื่อยังไม่ได้ Deploy Edge Function)
 
-## หน้าแรกบน GitHub Pages (`docs/index.html`)
+## ระบบจัดการ Supabase Auto-Trigger & Logs บน GitHub Pages
 
-โปรเจคมาพร้อมหน้าแรกแบบ Static สำหรับ GitHub Pages ในโฟลเดอร์ `docs/` และเวิร์กโฟลว์ `.github/workflows/github-pages.yml` (รองรับ Node.js 24):
+เวิร์กโฟลว์ `.github/workflows/github-pages.yml` (รองรับ Node.js 24) จะ Build แดชบอร์ด **SupaPulse** (`dist/`) และเผยแพร่ขึ้น GitHub Pages โดยอัตโนมัติ:
 
 1. ไปที่ **Settings → Pages** ใน GitHub Repository
-2. เลือก **Source** เป็น **GitHub Actions** (แนะนำ) หรือ **Deploy from a branch** → Branch `main` / โฟลเดอร์ `/docs`
-3. เมื่อ Push โค้ด หน้าแรกของเพจจะพร้อมใช้งานที่ `https://<USERNAME>.github.io/<REPO>/` พร้อมเครื่องมือสร้างไฟล์ Workflow และทดสอบการเชื่อมต่อ Supabase
+2. เลือก **Source** เป็น **GitHub Actions**
+3. เมื่อ Push โค้ดขึ้น Branch `main` ระบบจัดการ Supabase Auto-Trigger & Logs จะเปิดใช้งานได้ที่ `https://<USERNAME>.github.io/<REPO>/` โดยรองรับทั้งการเปิดแดชบอร์ดบนเบราว์เซอร์ทันที, การเชื่อมต่อ Supabase โดยตรง หรือเชื่อมต่อ Backend Server ภายนอก
 
 ## การติดตั้ง Supabase Edge Function & Postgres Trigger
 

@@ -1,17 +1,20 @@
 import { useState, type FormEvent } from 'react';
 import { Activity, AlertCircle, Eye, EyeOff, Loader2, Lock, ShieldCheck, User } from 'lucide-react';
+import { apiFetch, isStaticHostMode, resetStaticConnectionMode } from '../lib/clientApi';
 import type { AuthUser } from '../types';
 
 interface LoginViewProps {
   needsBootstrap: boolean;
   defaultAdminUsername: string;
   onAuthenticated: (token: string, user: AuthUser) => void;
+  onSwitchMode?: () => void;
 }
 
 export function LoginView({
   needsBootstrap,
   defaultAdminUsername,
   onAuthenticated,
+  onSwitchMode,
 }: LoginViewProps) {
   const [username, setUsername] = useState(defaultAdminUsername || 'admin');
   const [password, setPassword] = useState('');
@@ -32,7 +35,7 @@ export function LoginView({
     setSubmitting(true);
     try {
       const endpoint = needsBootstrap ? '/api/auth/bootstrap' : '/api/auth/login';
-      const res = await fetch(endpoint, {
+      const res = await apiFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -158,6 +161,21 @@ export function LoginView({
             รหัสผ่านถูกแฮชแบบ Salted scrypt บนเซิร์ฟเวอร์ พร้อมบันทึกข้อมูลผู้ใช้และ Log การเข้าใช้งานลงฐานข้อมูล Supabase โดยตรง
           </span>
         </div>
+
+        {isStaticHostMode() && onSwitchMode && (
+          <div className="mt-3 pt-3 border-t border-slate-100 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                resetStaticConnectionMode();
+                onSwitchMode();
+              }}
+              className="text-xs font-medium text-sky-700 hover:text-sky-800"
+            >
+              สลับโหมดเชื่อมต่อ / เปิดแดชบอร์ดบนเบราว์เซอร์ (GitHub Pages)
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

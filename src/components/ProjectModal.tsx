@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, Eye, EyeOff, Loader2, ShieldCheck, X, AlertCircle } from 'lucide-react';
+import { apiFetch } from '../lib/clientApi';
 import {
   COLOR_OPTIONS,
   SCHEDULE_OPTIONS,
@@ -117,7 +118,7 @@ export function ProjectModal({
 
     setTesting(true);
     try {
-      const res = await fetch('/api/projects/test-connection', {
+      const res = await apiFetch('/api/projects/test-connection', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

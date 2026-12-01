@@ -22,6 +22,16 @@ import { ProjectModal, type ProjectFormValues } from './components/ProjectModal'
 import { SetupTemplatesView } from './components/SetupTemplatesView';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { SupabaseSetupGate } from './components/SupabaseSetupGate';
+import {
+  apiFetch,
+  getActiveClientMode,
+  getRemoteServerUrl,
+  isStaticHostMode,
+  resetStaticConnectionMode,
+  startStaticAutoScheduler,
+  stopStaticAutoScheduler,
+  subscribeStaticEvents,
+} from './lib/clientApi';
 import type {
   AnalyticsResponse,
   AppUserItem,
@@ -110,7 +120,7 @@ export default function App() {
   const checkSystemAndAuth = useCallback(async () => {
     setAuthChecking(true);
     try {
-      const sysRes = await fetch('/api/system/status');
+      const sysRes = await apiFetch('/api/system/status');
       if (sysRes.ok) {
         const sysData = (await sysRes.json()) as SupabaseSchemaDiagnostics;
         setSystemDiagnostics(sysData);
@@ -120,12 +130,16 @@ export default function App() {
         }
       }
 
-      const authRes = await fetch('/api/auth/status');
+      const authRes = await apiFetch('/api/auth/status');
       if (authRes.ok) {
         const data = await authRes.json();
         setNeedsBootstrap(Boolean(data.needsBootstrap));
         if (data.defaultAdminUsername) {
           setDefaultAdminUsername(data.defaultAdminUsername);
+        }
+        if (data.autoLoginToken && data.autoLoginUser) {
+          setAuthToken(String(data.autoLoginToken));
+          setCurrentUser(data.autoLoginUser as AuthUser);
         }
       }
     } finally {
@@ -144,7 +158,7 @@ export default function App() {
       if (authToken) {
         headers.set('Authorization', `Bearer ${authToken}`);
       }
-      const res = await fetch(url, { ...init, headers });
+      const res = await apiFetch(url, { ...init, headers });
       if (res.status === 401) {
         setAuthToken('');
         setCurrentUser(null);
@@ -267,11 +281,69 @@ export default function App() {
     void fetchAllData(selectedDays);
   }, [authToken, currentUser, fetchAllData, selectedDays]);
 
-  // Authenticated Real-time WebSocket Connection with Auto-Reconnect
+  // Authenticated Real-time WebSocket Connection (or Static Browser Scheduler + Event Bus on GitHub Pages)
   useEffect(() => {
     if (!authToken || !currentUser) {
       setWsConnected(false);
       return;
+    }
+
+    function handleRealtimeEvent(msg: { type: string; payload: unknown }) {
+      if (msg.type === 'trigger:log') {
+        const newLog = msg.payload as TriggerLog;
+        setLogs((prev) => {
+          if (prev.some((l) => l.id === newLog.id)) return prev;
+          return [newLog, ...prev].slice(0, 250);
+        });
+        void fetchAnalytics(selectedDays);
+      } else if (msg.type === 'project:updated') {
+        const updatedProj = msg.payload as SupabaseProject;
+        setProjects((prev) => {
+          const idx = prev.findIndex((p) => p.id === updatedProj.id);
+          if (idx === -1) return [updatedProj, ...prev];
+          const copy = [...prev];
+          copy[idx] = updatedProj;
+          return copy;
+        });
+      } else if (msg.type === 'project:deleted') {
+        const { id } = msg.payload as { id: string };
+        setProjects((prev) => prev.filter((p) => p.id !== id));
+        setInspectedProjectId((cur) => (cur === id ? null : cur));
+      } else if (msg.type === 'notification:new') {
+        const item = msg.payload as NotificationItem;
+        setNotifications((prev) => {
+          if (prev.some((n) => n.id === item.id)) return prev;
+          return [item, ...prev].slice(0, 100);
+        });
+
+        const curSettings = settingsRef.current;
+        if (curSettings.sound_enabled) {
+          playNotificationChime(item.severity);
+        }
+        if (curSettings.realtime_toast) {
+          setToasts((prev) => [item, ...prev].slice(0, 4));
+          setTimeout(() => {
+            setToasts((prev) => prev.filter((t) => t.id !== item.id));
+          }, 6000);
+        }
+        if (
+          curSettings.browser_push &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          new Notification(item.title, { body: item.message });
+        }
+      }
+    }
+
+    if (isStaticHostMode()) {
+      setWsConnected(true);
+      startStaticAutoScheduler();
+      const unsubscribe = subscribeStaticEvents(handleRealtimeEvent);
+      return () => {
+        unsubscribe();
+        stopStaticAutoScheduler();
+      };
     }
 
     let ws: WebSocket | null = null;
@@ -280,10 +352,17 @@ export default function App() {
 
     function connect() {
       if (isUnmounted) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(
-        `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(authToken)}`
-      );
+      const remoteBase = getRemoteServerUrl();
+      let wsBase = '';
+      if (remoteBase) {
+        const u = new URL(remoteBase);
+        wsBase = `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}`;
+      } else {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        wsBase = `${protocol}//${window.location.host}`;
+      }
+
+      ws = new WebSocket(`${wsBase}/ws?token=${encodeURIComponent(authToken)}`);
 
       ws.onopen = () => {
         if (!isUnmounted) setWsConnected(true);
@@ -295,52 +374,7 @@ export default function App() {
             type: string;
             payload: unknown;
           };
-
-          if (msg.type === 'trigger:log') {
-            const newLog = msg.payload as TriggerLog;
-            setLogs((prev) => {
-              if (prev.some((l) => l.id === newLog.id)) return prev;
-              return [newLog, ...prev].slice(0, 250);
-            });
-            void fetchAnalytics(selectedDays);
-          } else if (msg.type === 'project:updated') {
-            const updatedProj = msg.payload as SupabaseProject;
-            setProjects((prev) => {
-              const idx = prev.findIndex((p) => p.id === updatedProj.id);
-              if (idx === -1) return [updatedProj, ...prev];
-              const copy = [...prev];
-              copy[idx] = updatedProj;
-              return copy;
-            });
-          } else if (msg.type === 'project:deleted') {
-            const { id } = msg.payload as { id: string };
-            setProjects((prev) => prev.filter((p) => p.id !== id));
-            setInspectedProjectId((cur) => (cur === id ? null : cur));
-          } else if (msg.type === 'notification:new') {
-            const item = msg.payload as NotificationItem;
-            setNotifications((prev) => {
-              if (prev.some((n) => n.id === item.id)) return prev;
-              return [item, ...prev].slice(0, 100);
-            });
-
-            const curSettings = settingsRef.current;
-            if (curSettings.sound_enabled) {
-              playNotificationChime(item.severity);
-            }
-            if (curSettings.realtime_toast) {
-              setToasts((prev) => [item, ...prev].slice(0, 4));
-              setTimeout(() => {
-                setToasts((prev) => prev.filter((t) => t.id !== item.id));
-              }, 6000);
-            }
-            if (
-              curSettings.browser_push &&
-              'Notification' in window &&
-              Notification.permission === 'granted'
-            ) {
-              new Notification(item.title, { body: item.message });
-            }
-          }
+          handleRealtimeEvent(msg);
         } catch {
           // Ignore malformed message
         }
@@ -367,6 +401,7 @@ export default function App() {
   }, [authToken, currentUser, fetchAnalytics, selectedDays]);
 
   async function handleLogout() {
+    const wasBrowserLocal = getActiveClientMode() === 'browser_local';
     try {
       await authFetch('/api/auth/logout', { method: 'POST' });
     } finally {
@@ -378,6 +413,10 @@ export default function App() {
       setAuthLogs([]);
       setUsers([]);
       setActiveTab('overview');
+      if (wasBrowserLocal) {
+        resetStaticConnectionMode();
+        void checkSystemAndAuth();
+      }
     }
   }
 
@@ -573,6 +612,7 @@ export default function App() {
           setAuthToken(token);
           setCurrentUser(user);
         }}
+        onSwitchMode={() => void checkSystemAndAuth()}
       />
     );
   }
