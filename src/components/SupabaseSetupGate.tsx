@@ -25,6 +25,7 @@ interface SupabaseSetupGateProps {
   diagnostics: SupabaseSchemaDiagnostics;
   onDiagnosticsUpdated: (next: SupabaseSchemaDiagnostics) => void;
   onRecheck: () => Promise<void>;
+  onBackToLogin?: () => void;
 }
 
 export const COMPLETE_SUPABASE_SCHEMA_SQL = `-- SupaPulse Complete Schema + Grants + pg_net Triggers for Supabase
@@ -208,6 +209,7 @@ export function SupabaseSetupGate({
   diagnostics,
   onDiagnosticsUpdated,
   onRecheck,
+  onBackToLogin,
 }: SupabaseSetupGateProps) {
   const [supabaseUrl, setSupabaseUrl] = useState(diagnostics.supabaseUrl ?? '');
   const [secretKey, setSecretKey] = useState('');
@@ -299,15 +301,26 @@ export function SupabaseSetupGate({
             </div>
           </div>
 
-          {diagnostics.configured && !diagnostics.envConfigured && (
-            <button
-              type="button"
-              onClick={() => setEditingConnection((v) => !v)}
-              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              {editingConnection ? 'ซ่อนฟอร์มตั้งค่า Key' : 'เปลี่ยน URL / Secret Key'}
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToLogin && (
+              <button
+                type="button"
+                onClick={onBackToLogin}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                กลับหน้า Login
+              </button>
+            )}
+            {diagnostics.configured && !diagnostics.envConfigured && (
+              <button
+                type="button"
+                onClick={() => setEditingConnection((v) => !v)}
+                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                {editingConnection ? 'ซ่อนฟอร์มตั้งค่า Key' : 'เปลี่ยน URL / Secret Key'}
+              </button>
+            )}
+          </div>
         </div>
 
         {errorMsg && (
@@ -336,7 +349,7 @@ export function SupabaseSetupGate({
                 disabled={submitting}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
-                เข้าสู่ระบบจัดการทันที
+                ใช้โหมดเบราว์เซอร์และกลับหน้า Login
               </button>
             </div>
 

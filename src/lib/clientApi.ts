@@ -24,6 +24,7 @@ const LOCAL_PROJECTS_KEY = 'supapulse_local_projects_v1';
 const LOCAL_LOGS_KEY = 'supapulse_local_logs_v1';
 const LOCAL_NOTIFS_KEY = 'supapulse_local_notifications_v1';
 const LOCAL_SETTINGS_KEY = 'supapulse_local_settings_v1';
+const LOCAL_USERS_KEY = 'supapulse_local_users_v1';
 const LOCAL_AUTH_LOGS_KEY = 'supapulse_local_auth_logs_v1';
 
 const REQUIRED_TABLES = [
@@ -48,6 +49,15 @@ let staticSchedulerBusy = false;
 
 interface StoredProjectInternal extends SupabaseProject {
   api_key_raw?: string;
+}
+
+interface StoredLocalUser {
+  id: string;
+  username: string;
+  password_hash: string;
+  role: 'admin' | 'operator';
+  last_login_at: string | null;
+  created_at: string;
 }
 
 const DEFAULT_SETTINGS: NotificationSettings = {
@@ -1006,7 +1016,8 @@ async function detectModeIfNeeded(): Promise<ClientBackendMode> {
     return detectedMode;
   }
 
-  detectedMode = 'direct_supabase';
+  // On static hosting (e.g. GitHub Pages) default to browser_local so LoginView works immediately on first load
+  detectedMode = 'browser_local';
   return detectedMode;
 }
 
@@ -1069,15 +1080,13 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     // 2. Auth Status / Bootstrap / Login
     if (pathname === '/api/auth/status' && method === 'GET') {
       if (mode === 'browser_local') {
-        const user: AuthUser = { id: 'gh-pages-local', username: 'github-pages', role: 'admin' };
+        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
         return jsonResponse({
-          authenticated: true,
-          user,
-          needsBootstrap: false,
-          defaultAdminUsername: 'admin',
+          authenticated: false,
+          user: null,
+          needsBootstrap: localUsers.length === 0,
+          defaultAdminUsername: localUsers[0]?.username || 'admin',
           supabaseReady: true,
-          autoLoginUser: user,
-          autoLoginToken: 'gh-pages-local-session',
         });
       }
 
@@ -1096,15 +1105,39 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/bootstrap' && method === 'POST') {
-      const supabase = getDirectSupabaseClient();
       const username = String(body.username || 'admin').trim();
       const password = String(body.password || '');
+      if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(username)) {
+        return jsonResponse({ error: 'ชื่อผู้ใช้ต้องมีความยาว 3-40 ตัวอักษร (a-z, 0-9, _, ., -)' }, 400);
+      }
       if (password.length < 8) {
         return jsonResponse({ error: 'รหัสผ่านต้องมีความยาวอย่างน้อย 8 ตัวอักษร' }, 400);
       }
       const userId = makeUuid();
       const nowIso = new Date().toISOString();
       const passwordHash = await hashBrowserPassword(password);
+
+      if (mode === 'browser_local') {
+        const existing = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
+        if (existing.length > 0) {
+          return jsonResponse({ error: 'มีบัญชีผู้ดูแลระบบอยู่แล้ว กรุณาเข้าสู่ระบบปกติ' }, 409);
+        }
+        const newUser: StoredLocalUser = {
+          id: userId,
+          username,
+          password_hash: passwordHash,
+          role: 'admin',
+          last_login_at: nowIso,
+          created_at: nowIso,
+        };
+        writeLocalJson(LOCAL_USERS_KEY, [newUser]);
+        enableBrowserLocalWorkspace();
+        recordLocalAuthLog(username, 'bootstrap_admin', 'success', 'ตั้งค่าผู้ดูแลระบบเริ่มต้นบน GitHub Pages สำเร็จ');
+        const user: AuthUser = { id: userId, username, role: 'admin' };
+        return jsonResponse({ token: `gh-local:${userId}`, user }, 201);
+      }
+
+      const supabase = getDirectSupabaseClient();
       const { error } = await supabase.from('app_users').insert({
         id: userId,
         username,
@@ -1129,16 +1162,33 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
-      const supabase = getDirectSupabaseClient();
       const username = String(body.username || '').trim();
       const password = String(body.password || '');
+      const nowIso = new Date().toISOString();
+
+      if (mode === 'browser_local') {
+        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
+        const idx = localUsers.findIndex((u) => u.username.toLowerCase() === username.toLowerCase());
+        const found = idx >= 0 ? localUsers[idx] : null;
+        if (!found || !(await verifyBrowserPassword(password, found.password_hash))) {
+          recordLocalAuthLog(username, 'login_failed', 'error', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+          return jsonResponse({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' }, 401);
+        }
+        localUsers[idx] = { ...found, last_login_at: nowIso };
+        writeLocalJson(LOCAL_USERS_KEY, localUsers);
+        enableBrowserLocalWorkspace();
+        recordLocalAuthLog(found.username, 'login_success', 'success', 'เข้าสู่ระบบสำเร็จ');
+        const user: AuthUser = { id: found.id, username: found.username, role: found.role };
+        return jsonResponse({ token: `gh-local:${found.id}`, user });
+      }
+
+      const supabase = getDirectSupabaseClient();
       const { data: dbUser } = await supabase
         .from('app_users')
         .select('*')
         .ilike('username', username)
         .maybeSingle();
 
-      const nowIso = new Date().toISOString();
       if (!dbUser || !(await verifyBrowserPassword(password, String(dbUser.password_hash)))) {
         await supabase.from('app_auth_logs').insert({
           id: makeUuid(),
@@ -1179,16 +1229,15 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     if (pathname === '/api/auth/users' && method === 'GET') {
       if (mode === 'browser_local') {
-        const users: AppUserItem[] = [
-          {
-            id: 'gh-pages-local',
-            username: 'github-pages',
-            role: 'admin',
-            supabase_synced: false,
-            last_login_at: new Date().toISOString(),
-            created_at: new Date().toISOString(),
-          },
-        ];
+        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
+        const users: AppUserItem[] = localUsers.map((u) => ({
+          id: u.id,
+          username: u.username,
+          role: u.role,
+          supabase_synced: false,
+          last_login_at: u.last_login_at,
+          created_at: u.created_at,
+        }));
         return jsonResponse({
           users,
           supabaseStatus: {
@@ -1218,16 +1267,42 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/users' && method === 'POST') {
-      if (mode === 'browser_local') {
-        return jsonResponse({ error: 'โหมดเบราว์เซอร์ทำงานแบบผู้ใช้เดียว กรุณาเชื่อมต่อ Supabase เพื่อเพิ่มผู้ใช้' }, 400);
-      }
-      const supabase = getDirectSupabaseClient();
       const username = String(body.username || '').trim();
       const password = String(body.password || '');
       const role = body.role === 'operator' ? 'operator' : 'admin';
+      if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(username)) {
+        return jsonResponse({ error: 'ชื่อผู้ใช้ต้องมีความยาว 3-40 ตัวอักษร' }, 400);
+      }
+      if (password.length < 8) {
+        return jsonResponse({ error: 'รหัสผ่านต้องมีความยาวอย่างน้อย 8 ตัวอักษร' }, 400);
+      }
       const nowIso = new Date().toISOString();
       const id = makeUuid();
       const passwordHash = await hashBrowserPassword(password);
+
+      if (mode === 'browser_local') {
+        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
+        if (localUsers.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+          return jsonResponse({ error: 'มีชื่อผู้ใช้นี้ในระบบแล้ว' }, 409);
+        }
+        const created: StoredLocalUser = {
+          id,
+          username,
+          password_hash: passwordHash,
+          role,
+          last_login_at: null,
+          created_at: nowIso,
+        };
+        localUsers.push(created);
+        writeLocalJson(LOCAL_USERS_KEY, localUsers);
+        recordLocalAuthLog(username, 'user_created', 'success', `สร้างบัญชีผู้ใช้ ${username} (${role})`);
+        return jsonResponse(
+          { user: { id, username, role, supabase_synced: false, last_login_at: null, created_at: nowIso } },
+          201
+        );
+      }
+
+      const supabase = getDirectSupabaseClient();
       const { error } = await supabase.from('app_users').insert({
         id,
         username,
@@ -1240,11 +1315,22 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname.startsWith('/api/auth/users/') && pathname.endsWith('/password') && method === 'PATCH') {
-      if (mode === 'browser_local') return jsonResponse({ ok: true });
       const userId = pathname.split('/')[4];
       const password = String(body.password || '');
-      const supabase = getDirectSupabaseClient();
+      if (password.length < 8) {
+        return jsonResponse({ error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 8 ตัวอักษร' }, 400);
+      }
       const passwordHash = await hashBrowserPassword(password);
+      if (mode === 'browser_local') {
+        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
+        const idx = localUsers.findIndex((u) => u.id === userId);
+        if (idx === -1) return jsonResponse({ error: 'ไม่พบบัญชีผู้ใช้' }, 404);
+        localUsers[idx] = { ...localUsers[idx], password_hash: passwordHash };
+        writeLocalJson(LOCAL_USERS_KEY, localUsers);
+        recordLocalAuthLog(localUsers[idx].username, 'password_updated', 'success', 'เปลี่ยนรหัสผ่านสำเร็จ');
+        return jsonResponse({ ok: true });
+      }
+      const supabase = getDirectSupabaseClient();
       await supabase.from('app_users').update({ password_hash: passwordHash }).eq('id', userId);
       return jsonResponse({ ok: true });
     }

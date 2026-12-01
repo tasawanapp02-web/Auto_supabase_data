@@ -1,20 +1,32 @@
 import { useState, type FormEvent } from 'react';
-import { Activity, AlertCircle, Eye, EyeOff, Loader2, Lock, ShieldCheck, User } from 'lucide-react';
-import { apiFetch, isStaticHostMode, resetStaticConnectionMode } from '../lib/clientApi';
-import type { AuthUser } from '../types';
+import {
+  Activity,
+  AlertCircle,
+  Database,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
+import { apiFetch, isStaticHostMode } from '../lib/clientApi';
+import type { AuthUser, SupabaseSchemaDiagnostics } from '../types';
 
 interface LoginViewProps {
   needsBootstrap: boolean;
   defaultAdminUsername: string;
+  supabaseDiagnostics?: SupabaseSchemaDiagnostics | null;
   onAuthenticated: (token: string, user: AuthUser) => void;
-  onSwitchMode?: () => void;
+  onOpenSetup?: () => void;
 }
 
 export function LoginView({
   needsBootstrap,
   defaultAdminUsername,
+  supabaseDiagnostics,
   onAuthenticated,
-  onSwitchMode,
+  onOpenSetup,
 }: LoginViewProps) {
   const [username, setUsername] = useState(defaultAdminUsername || 'admin');
   const [password, setPassword] = useState('');
@@ -74,6 +86,21 @@ export function LoginView({
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          {supabaseDiagnostics && !supabaseDiagnostics.ready && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
+              <span>ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase หลัก</span>
+              {onOpenSetup && (
+                <button
+                  type="button"
+                  onClick={onOpenSetup}
+                  className="font-semibold text-amber-950 underline underline-offset-2 whitespace-nowrap shrink-0"
+                >
+                  ตั้งค่า Supabase
+                </button>
+              )}
+            </div>
+          )}
+
           {errorMsg && (
             <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
@@ -158,21 +185,23 @@ export function LoginView({
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-start gap-2 text-[11px] text-slate-500">
           <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
           <span>
-            รหัสผ่านถูกแฮชแบบ Salted scrypt บนเซิร์ฟเวอร์ พร้อมบันทึกข้อมูลผู้ใช้และ Log การเข้าใช้งานลงฐานข้อมูล Supabase โดยตรง
+            {isStaticHostMode()
+              ? 'บัญชีและ Log การเข้าใช้งานถูกเข้ารหัสด้วย SHA-256 พร้อม Salt และสามารถเชื่อมต่อ Supabase หลักหรือ Backend Server เพิ่มเติมได้'
+              : 'รหัสผ่านถูกแฮชแบบ Salted scrypt บนเซิร์ฟเวอร์ พร้อมบันทึกข้อมูลผู้ใช้และ Log การเข้าใช้งานลงฐานข้อมูล Supabase โดยตรง'}
           </span>
         </div>
 
-        {isStaticHostMode() && onSwitchMode && (
+        {onOpenSetup && (
           <div className="mt-3 pt-3 border-t border-slate-100 text-center">
             <button
               type="button"
-              onClick={() => {
-                resetStaticConnectionMode();
-                onSwitchMode();
-              }}
-              className="text-xs font-medium text-sky-700 hover:text-sky-800"
+              onClick={onOpenSetup}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:text-sky-800"
             >
-              สลับโหมดเชื่อมต่อ / เปิดแดชบอร์ดบนเบราว์เซอร์ (GitHub Pages)
+              <Database className="h-3.5 w-3.5" />
+              {isStaticHostMode()
+                ? 'ตั้งค่าเชื่อมต่อ Supabase หลัก / Backend Server'
+                : 'ตั้งค่าการเชื่อมต่อฐานข้อมูล Supabase'}
             </button>
           </div>
         )}

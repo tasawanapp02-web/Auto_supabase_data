@@ -24,10 +24,8 @@ import { Sidebar, type NavTab } from './components/Sidebar';
 import { SupabaseSetupGate } from './components/SupabaseSetupGate';
 import {
   apiFetch,
-  getActiveClientMode,
   getRemoteServerUrl,
   isStaticHostMode,
-  resetStaticConnectionMode,
   startStaticAutoScheduler,
   stopStaticAutoScheduler,
   subscribeStaticEvents,
@@ -68,6 +66,7 @@ const TAB_TITLES: Record<NavTab, string> = {
 export default function App() {
   // Auth state held strictly in JS/React memory (never localStorage/sessionStorage)
   const [systemDiagnostics, setSystemDiagnostics] = useState<SupabaseSchemaDiagnostics | null>(null);
+  const [showSetupGate, setShowSetupGate] = useState(false);
   const [authChecking, setAuthChecking] = useState(true);
   const [needsBootstrap, setNeedsBootstrap] = useState(false);
   const [defaultAdminUsername, setDefaultAdminUsername] = useState('admin');
@@ -136,10 +135,6 @@ export default function App() {
         setNeedsBootstrap(Boolean(data.needsBootstrap));
         if (data.defaultAdminUsername) {
           setDefaultAdminUsername(data.defaultAdminUsername);
-        }
-        if (data.autoLoginToken && data.autoLoginUser) {
-          setAuthToken(String(data.autoLoginToken));
-          setCurrentUser(data.autoLoginUser as AuthUser);
         }
       }
     } finally {
@@ -401,7 +396,6 @@ export default function App() {
   }, [authToken, currentUser, fetchAnalytics, selectedDays]);
 
   async function handleLogout() {
-    const wasBrowserLocal = getActiveClientMode() === 'browser_local';
     try {
       await authFetch('/api/auth/logout', { method: 'POST' });
     } finally {
@@ -413,10 +407,7 @@ export default function App() {
       setAuthLogs([]);
       setUsers([]);
       setActiveTab('overview');
-      if (wasBrowserLocal) {
-        resetStaticConnectionMode();
-        void checkSystemAndAuth();
-      }
+      void checkSystemAndAuth();
     }
   }
 
@@ -586,7 +577,7 @@ export default function App() {
     );
   }
 
-  if (systemDiagnostics && !systemDiagnostics.ready) {
+  if (showSetupGate && systemDiagnostics) {
     return (
       <SupabaseSetupGate
         diagnostics={systemDiagnostics}
@@ -594,10 +585,15 @@ export default function App() {
           setSystemDiagnostics(next);
           setSupabaseSyncStatus(next);
           if (next.ready) {
+            setShowSetupGate(false);
             void checkSystemAndAuth();
           }
         }}
-        onRecheck={checkSystemAndAuth}
+        onRecheck={async () => {
+          await checkSystemAndAuth();
+          setShowSetupGate(false);
+        }}
+        onBackToLogin={() => setShowSetupGate(false)}
       />
     );
   }
@@ -607,12 +603,13 @@ export default function App() {
       <LoginView
         needsBootstrap={needsBootstrap}
         defaultAdminUsername={defaultAdminUsername}
+        supabaseDiagnostics={systemDiagnostics}
         onAuthenticated={(token, user) => {
           setNeedsBootstrap(false);
           setAuthToken(token);
           setCurrentUser(user);
         }}
-        onSwitchMode={() => void checkSystemAndAuth()}
+        onOpenSetup={() => setShowSetupGate(true)}
       />
     );
   }
