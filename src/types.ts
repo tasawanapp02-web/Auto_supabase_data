@@ -132,6 +132,7 @@ export interface AuthUsageLog {
 export interface SupabaseSchemaDiagnostics {
   configured: boolean;
   envConfigured?: boolean;
+  keyPrivilege?: 'secret' | 'publishable' | 'unknown';
   supabaseUrl: string | null;
   ready: boolean;
   missingTables: string[];

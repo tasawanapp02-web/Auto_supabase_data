@@ -142,11 +142,33 @@ export interface AuthLogRecord {
 
 export interface SupabaseSchemaDiagnostics {
   configured: boolean;
+  keyPrivilege?: 'secret' | 'publishable' | 'unknown';
   supabaseUrl: string | null;
   ready: boolean;
   missingTables: string[];
   permissionErrors: string[];
   errorDetail: string | null;
+}
+
+function detectSupabaseKeyPrivilege(apiKey: string): 'secret' | 'publishable' | 'unknown' {
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith('sb_secret_')) return 'secret';
+  if (trimmed.startsWith('sb_publishable_')) return 'publishable';
+  if (trimmed.startsWith('eyJ')) {
+    const parts = trimmed.split('.');
+    if (parts.length >= 2) {
+      try {
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+          role?: string;
+        };
+        if (payload.role === 'service_role') return 'secret';
+        if (payload.role === 'anon') return 'publishable';
+      } catch {
+        return 'unknown';
+      }
+    }
+  }
+  return 'unknown';
 }
 
 let runtimeSupabaseUrl = '';
@@ -194,6 +216,13 @@ export async function setRuntimeSupabaseConnection(
   if (cleanKey.length < 16) {
     return { ok: false, error: 'กรุณาระบุ Supabase Secret Key (sb_secret_ หรือ service_role) ที่ถูกต้อง' };
   }
+  if (detectSupabaseKeyPrivilege(cleanKey) === 'publishable') {
+    return {
+      ok: false,
+      error:
+        'คีย์ที่คุณกรอกเป็น Publishable / Anon Key ไม่ใช่ Secret Key จึงไม่มีสิทธิ์อ่าน/เขียนตาราง (Error 42501) กรุณาใช้ sb_secret_... หรือ service_role JWT',
+    };
+  }
 
   runtimeSupabaseUrl = urlCheck.normalizedUrl;
   runtimeSupabaseKey = cleanKey;
@@ -224,6 +253,7 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
   if (!cfg) {
     return {
       configured: false,
+      keyPrivilege: 'unknown',
       supabaseUrl: null,
       ready: false,
       missingTables: [...REQUIRED_TABLES],
@@ -232,9 +262,11 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
     };
   }
 
+  const keyPrivilege = detectSupabaseKeyPrivilege(cfg.key);
   const missingTables: string[] = [];
   const permissionErrors: string[] = [];
   let errorDetail: string | null = null;
+  let firstPermissionMsg: string | null = null;
 
   try {
     const supabase = getClient();
@@ -257,8 +289,20 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
         status === 403
       ) {
         permissionErrors.push(table);
+        if (!firstPermissionMsg && error.message) {
+          firstPermissionMsg = error.message;
+        }
       } else {
         errorDetail = `${table}: ${error.message || `${error.code || ''} HTTP ${status} ${statusText}`.trim()}`;
+      }
+    }
+
+    if (permissionErrors.length > 0 && !errorDetail) {
+      if (keyPrivilege === 'publishable') {
+        errorDetail =
+          'คีย์ที่เชื่อมต่ออยู่เป็น Publishable / Anon Key ไม่ใช่ Secret Key (sb_secret_ หรือ service_role) จึงถูกปฏิเสธสิทธิ์ Error 42501 กรุณาเปลี่ยนมาใช้ Secret Key';
+      } else if (firstPermissionMsg) {
+        errorDetail = `สาเหตุจากฐานข้อมูล: ${firstPermissionMsg}`;
       }
     }
 
@@ -268,6 +312,7 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
 
     return {
       configured: true,
+      keyPrivilege,
       supabaseUrl: cfg.url,
       ready: missingTables.length === 0 && permissionErrors.length === 0 && !errorDetail,
       missingTables,
@@ -277,6 +322,7 @@ export async function checkSupabaseSchemaDiagnostics(): Promise<SupabaseSchemaDi
   } catch (err) {
     return {
       configured: true,
+      keyPrivilege,
       supabaseUrl: cfg.url,
       ready: false,
       missingTables,

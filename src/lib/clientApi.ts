@@ -475,12 +475,33 @@ function buildAnalyticsFromData(
 
 /* ---------------- Direct Supabase Mode ---------------- */
 
+function detectDirectKeyPrivilege(apiKey: string): 'secret' | 'publishable' | 'unknown' {
+  const trimmed = apiKey.trim();
+  if (trimmed.startsWith('sb_secret_')) return 'secret';
+  if (trimmed.startsWith('sb_publishable_')) return 'publishable';
+  if (trimmed.startsWith('eyJ')) {
+    const parts = trimmed.split('.');
+    if (parts.length >= 2) {
+      try {
+        const json = atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'));
+        const payload = JSON.parse(json) as { role?: string };
+        if (payload.role === 'service_role') return 'secret';
+        if (payload.role === 'anon') return 'publishable';
+      } catch {
+        return 'unknown';
+      }
+    }
+  }
+  return 'unknown';
+}
+
 async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnostics> {
   loadSavedDirectSupabase();
   if (!directSupabaseUrl || !directSupabaseKey) {
     return {
       configured: false,
       envConfigured: false,
+      keyPrivilege: 'unknown',
       supabaseUrl: null,
       ready: false,
       missingTables: [...REQUIRED_TABLES],
@@ -489,10 +510,12 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
     };
   }
 
+  const keyPrivilege = detectDirectKeyPrivilege(directSupabaseKey);
   const supabase = getDirectSupabaseClient();
   const missingTables: string[] = [];
   const permissionErrors: string[] = [];
   let errorDetail: string | null = null;
+  let firstPermissionMsg: string | null = null;
 
   try {
     const results = await Promise.all(
@@ -509,6 +532,7 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
         return {
           configured: true,
           envConfigured: false,
+          keyPrivilege,
           supabaseUrl: directSupabaseUrl,
           ready: false,
           missingTables: [],
@@ -526,14 +550,27 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
         status === 403
       ) {
         permissionErrors.push(table);
+        if (!firstPermissionMsg && error.message) {
+          firstPermissionMsg = error.message;
+        }
       } else {
         errorDetail = `${table}: ${error.message || `HTTP ${status} ${statusText}`}`;
+      }
+    }
+
+    if (permissionErrors.length > 0 && !errorDetail) {
+      if (keyPrivilege === 'publishable') {
+        errorDetail =
+          'คีย์ที่เชื่อมต่ออยู่เป็น Publishable / Anon Key ไม่ใช่ service_role JWT จึงถูกปฏิเสธสิทธิ์ Error 42501 กรุณาเปลี่ยนมาใช้ Legacy service_role JWT (eyJ...)';
+      } else if (firstPermissionMsg) {
+        errorDetail = `สาเหตุจากฐานข้อมูล: ${firstPermissionMsg}`;
       }
     }
 
     return {
       configured: true,
       envConfigured: false,
+      keyPrivilege,
       supabaseUrl: directSupabaseUrl,
       ready: missingTables.length === 0 && permissionErrors.length === 0 && !errorDetail,
       missingTables,
@@ -544,6 +581,7 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
     return {
       configured: true,
       envConfigured: false,
+      keyPrivilege,
       supabaseUrl: directSupabaseUrl,
       ready: false,
       missingTables,
@@ -961,6 +999,15 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       const secretKey = String(body.secret_key || '').trim();
       if (!supabaseUrl || !secretKey) {
         return jsonResponse({ error: 'กรุณาระบุ SUPABASE_URL และ API Key ให้ครบถ้วน' }, 400);
+      }
+      if (detectDirectKeyPrivilege(secretKey) === 'publishable') {
+        return jsonResponse(
+          {
+            error:
+              'คีย์นี้เป็น Publishable / Anon Key จึงไม่สามารถอ่านตารางที่เปิด RLS ได้ (Error 42501) กรุณาใช้ Legacy service_role JWT (eyJ...) หรือเชื่อมต่อผ่าน Backend Server URL',
+          },
+          400
+        );
       }
       directSupabaseUrl = supabaseUrl;
       directSupabaseKey = secretKey;

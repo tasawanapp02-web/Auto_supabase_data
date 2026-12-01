@@ -151,7 +151,9 @@ CREATE INDEX IF NOT EXISTS idx_app_auth_logs_created ON public.app_auth_logs(cre
 GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, service_role;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public TO postgres, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres, service_role;
 GRANT SELECT, INSERT, UPDATE ON public.supapulse_heartbeats TO anon, authenticated;
 
 ALTER TABLE public.supapulse_projects ENABLE ROW LEVEL SECURITY;
@@ -219,7 +221,41 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.supapulse_get_project_metrics() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supapulse_get_project_metrics() TO service_role;`;
+GRANT EXECUTE ON FUNCTION public.supapulse_get_project_metrics() TO service_role;
+NOTIFY pgrst, 'reload schema';`;
+
+export const FIX_PERMISSION_42501_SQL = `-- แก้ไข Error 42501: ให้สิทธิ์ postgres และ service_role อ่าน/เขียนตารางทั้งหมดของ SupaPulse
+GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres, service_role;
+GRANT SELECT, INSERT, UPDATE ON public.supapulse_heartbeats TO anon, authenticated;
+
+DO $$
+DECLARE
+  t TEXT;
+  tables TEXT[] := ARRAY[
+    'supapulse_projects',
+    'supapulse_trigger_logs',
+    'supapulse_notifications',
+    'supapulse_settings',
+    'app_users',
+    'app_auth_logs',
+    'supapulse_heartbeats'
+  ];
+BEGIN
+  FOREACH t IN ARRAY tables LOOP
+    IF to_regclass('public.' || t) IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+      EXECUTE format('DROP POLICY IF EXISTS "Service role full access %s" ON public.%I', t, t);
+      EXECUTE format('CREATE POLICY "Service role full access %s" ON public.%I FOR ALL TO service_role USING (true) WITH CHECK (true)', t, t);
+    END IF;
+  END LOOP;
+END $$;
+
+NOTIFY pgrst, 'reload schema';`;
 
 export function SupabaseSetupGate({
   diagnostics,
@@ -233,10 +269,18 @@ export function SupabaseSetupGate({
   const [submitting, setSubmitting] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-  const [copiedSql, setCopiedSql] = useState(false);
+  const [copiedSql, setCopiedSql] = useState<'full' | '42501' | ''>('');
+  const [sqlViewMode, setSqlViewMode] = useState<'auto' | 'full' | '42501'>('auto');
   const [remoteUrlInput, setRemoteUrlInput] = useState(() => getRemoteServerUrl());
   const [showRemoteBox, setShowRemoteBox] = useState(false);
   const staticHost = isStaticHostMode();
+
+  const preferFix42501 =
+    sqlViewMode === '42501' ||
+    (sqlViewMode === 'auto' &&
+      diagnostics.missingTables.length === 0 &&
+      diagnostics.permissionErrors.length > 0);
+  const activeSqlText = preferFix42501 ? FIX_PERMISSION_42501_SQL : COMPLETE_SUPABASE_SCHEMA_SQL;
 
   async function handleConnectRemoteServer(e: FormEvent) {
     e.preventDefault();
@@ -282,10 +326,12 @@ export function SupabaseSetupGate({
     }
   }
 
-  async function handleCopySql() {
-    await navigator.clipboard.writeText(COMPLETE_SUPABASE_SCHEMA_SQL);
-    setCopiedSql(true);
-    setTimeout(() => setCopiedSql(false), 1800);
+  async function handleCopySql(kind: 'full' | '42501') {
+    await navigator.clipboard.writeText(
+      kind === '42501' ? FIX_PERMISSION_42501_SQL : COMPLETE_SUPABASE_SCHEMA_SQL
+    );
+    setCopiedSql(kind);
+    setTimeout(() => setCopiedSql(''), 1800);
   }
 
   return (
@@ -457,31 +503,71 @@ export function SupabaseSetupGate({
               )}
 
               {diagnostics.permissionErrors.length > 0 && (
-                <div className="text-xs text-rose-800">
-                  <span className="font-semibold">
-                    ยังไม่ได้ให้สิทธิ์ service_role อ่าน/เขียนตาราง (Error 42501):
-                  </span>{' '}
-                  <span className="font-mono">{diagnostics.permissionErrors.join(', ')}</span>
+                <div className="space-y-1.5 text-xs text-rose-800">
+                  <div>
+                    <span className="font-semibold">
+                      ยังไม่ได้ให้สิทธิ์ service_role อ่าน/เขียนตาราง (Error 42501):
+                    </span>{' '}
+                    <span className="font-mono">{diagnostics.permissionErrors.join(', ')}</span>
+                  </div>
+                  <p className="text-[11px] text-rose-700 leading-relaxed">
+                    ตรวจสอบให้แน่ใจว่า: 1) คีย์ที่ใช้คือ{' '}
+                    <span className="font-semibold">Secret Key (sb_secret_... หรือ service_role JWT)</span>{' '}
+                    ไม่ใช่ anon/publishable key และ 2) รันคำสั่ง <code className="font-mono">GRANT</code>{' '}
+                    ด้านล่างใน Supabase SQL Editor แล้ว
+                  </p>
                 </div>
               )}
 
               {diagnostics.errorDetail && (
-                <div className="text-xs text-rose-800 font-mono">{diagnostics.errorDetail}</div>
+                <div className="text-xs text-rose-800 font-mono break-words">{diagnostics.errorDetail}</div>
               )}
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-800">
-                  คัดลอกคำสั่ง SQL ด้านล่างไปรันใน Supabase Dashboard → SQL Editor แล้วกดปุ่มตรวจสอบอีกครั้ง
-                </p>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs font-semibold text-slate-800">
+                    {preferFix42501
+                      ? 'คำสั่ง SQL แก้สิทธิ์ Error 42501 (รันใน Supabase SQL Editor)'
+                      : 'คัดลอกคำสั่ง SQL ด้านล่างไปรันใน Supabase Dashboard → SQL Editor แล้วกดปุ่มตรวจสอบอีกครั้ง'}
+                  </p>
+                  {diagnostics.permissionErrors.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSqlViewMode(preferFix42501 ? 'full' : '42501')}
+                      className="text-[11px] font-semibold text-sky-700 hover:text-sky-800 underline"
+                    >
+                      {preferFix42501 ? 'ดู SQL สร้างตารางทั้งหมด' : 'ดูเฉพาะ SQL แก้ Error 42501'}
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {diagnostics.permissionErrors.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySql('42501')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+                    >
+                      {copiedSql === '42501' ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          คัดลอก SQL แก้ 42501 แล้ว
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          คัดลอก SQL แก้ 42501
+                        </>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={handleCopySql}
+                    onClick={() => void handleCopySql('full')}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                   >
-                    {copiedSql ? (
+                    {copiedSql === 'full' ? (
                       <>
                         <Check className="h-3.5 w-3.5 text-emerald-600" />
                         คัดลอก SQL แล้ว
@@ -510,7 +596,7 @@ export function SupabaseSetupGate({
               </div>
 
               <pre className="max-h-72 overflow-auto rounded-2xl bg-slate-950 text-slate-100 p-4 text-[11px] font-mono leading-relaxed">
-                <code>{COMPLETE_SUPABASE_SCHEMA_SQL}</code>
+                <code>{activeSqlText}</code>
               </pre>
             </div>
           </div>

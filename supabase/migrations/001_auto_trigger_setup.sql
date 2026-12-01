@@ -130,7 +130,9 @@ CREATE INDEX IF NOT EXISTS idx_app_auth_logs_created ON public.app_auth_logs(cre
 GRANT USAGE ON SCHEMA public TO postgres, anon, authenticated, service_role;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO postgres, service_role;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO postgres, service_role;
+GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public TO postgres, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO postgres, service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres, service_role;
 GRANT SELECT, INSERT, UPDATE ON public.supapulse_heartbeats TO anon, authenticated;
 
 -- เปิดใช้งาน Row Level Security (RLS)
