@@ -960,13 +960,20 @@ export async function countUsers(): Promise<number> {
 }
 
 export async function getUserByUsername(username: string): Promise<AppUserRecord | null> {
+  const clean = username.trim();
+  if (!clean) return null;
+  const escaped = clean.replace(/[\\%_]/g, '\\$&');
   const supabase = getClient();
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('app_users')
     .select('*')
-    .ilike('username', username.trim())
-    .maybeSingle();
-  return (data as AppUserRecord | null) ?? null;
+    .ilike('username', escaped)
+    .limit(5);
+  if (error || !data || data.length === 0) return null;
+  const exact = (data as AppUserRecord[]).find(
+    (u) => u.username.trim().toLowerCase() === clean.toLowerCase()
+  );
+  return exact ?? null;
 }
 
 export async function listUsersPublic(): Promise<AppUserPublic[]> {

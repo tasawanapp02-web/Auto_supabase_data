@@ -68,20 +68,87 @@ export function subscribeStaticEvents(listener: RealtimeListener): () => void {
 
 export function getRemoteServerUrl(): string {
   try {
-    return (localStorage.getItem(REMOTE_SERVER_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+    const stored = (localStorage.getItem(REMOTE_SERVER_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+    if (stored) return stored;
   } catch {
-    return '';
+    // ignore storage errors
   }
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  return (viteEnv?.VITE_SUPAPULSE_SERVER_URL || '').trim().replace(/\/+$/, '');
 }
 
 export function setRemoteServerUrl(url: string): void {
   const clean = url.trim().replace(/\/+$/, '');
-  if (clean) {
-    localStorage.setItem(REMOTE_SERVER_STORAGE_KEY, clean);
-  } else {
-    localStorage.removeItem(REMOTE_SERVER_STORAGE_KEY);
+  try {
+    if (clean) {
+      localStorage.setItem(REMOTE_SERVER_STORAGE_KEY, clean);
+    } else {
+      localStorage.removeItem(REMOTE_SERVER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
   }
   detectedMode = null;
+}
+
+export async function testRemoteServerConnection(
+  rawUrl: string
+): Promise<
+  | { ok: true; normalizedUrl: string; diagnostics: SupabaseSchemaDiagnostics }
+  | { ok: false; error: string }
+> {
+  let normalizedUrl = '';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+      return {
+        ok: false,
+        error: 'Backend Server URL ต้องขึ้นต้นด้วย https:// (ยกเว้น localhost)',
+      };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'ไม่อนุญาตให้ระบุข้อมูลยืนยันตัวตนใน URL' };
+    }
+    normalizedUrl = `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return { ok: false, error: 'รูปแบบ Backend Server URL ไม่ถูกต้อง' };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const res = await fetch(`${normalizedUrl}/api/system/status`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return {
+        ok: false,
+        error:
+          'Server ตอบกลับไม่ใช่ JSON (อาจเป็น URL ส่วนตัวที่ติดหน้า Login ของ Google เช่น ais-dev-...) กรุณาใช้ Public/Shared Server URL หรือเชื่อมต่อ Supabase โดยตรงด้วย Legacy service_role JWT (eyJ...)',
+      };
+    }
+    const data = (await res.json()) as SupabaseSchemaDiagnostics & { error?: string };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data.error || `Backend Server ตอบกลับ HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, normalizedUrl, diagnostics: data };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'หมดเวลาเชื่อมต่อ Backend Server (Timeout 12 วินาที)'
+          : 'ไม่สามารถเชื่อมต่อ Backend Server ได้ (อาจติด CORS, Server ปิดอยู่ หรือ URL ไม่เปิดสาธารณะ)',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function isStaticHostMode(): boolean {
@@ -1004,7 +1071,7 @@ async function detectModeIfNeeded(): Promise<ClientBackendMode> {
   try {
     const probe = await fetch('/api/system/status', { method: 'GET' });
     const ct = probe.headers.get('content-type') || '';
-    if (ct.includes('application/json')) {
+    if (probe.ok && ct.includes('application/json')) {
       detectedMode = 'server';
       return detectedMode;
     }
@@ -1026,7 +1093,8 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
   if (mode === 'remote_server') {
     const base = getRemoteServerUrl();
-    return fetch(`${base}${path}`, init);
+    const cleanPath = path.startsWith('/') ? path : `/${path}`;
+    return fetch(`${base}${cleanPath}`, init);
   }
 
   // Static GitHub Pages Mode ('direct_supabase' — passwords and data read strictly from Supabase)
@@ -1046,10 +1114,31 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/system/connect-supabase' && method === 'POST') {
-      const supabaseUrl = String(body.supabase_url || '').trim().replace(/\/+$/, '');
+      const rawUrl = String(body.supabase_url || '').trim().replace(/\/+$/, '');
       const secretKey = String(body.secret_key || '').trim();
-      if (!supabaseUrl || !secretKey) {
+      if (!rawUrl || !secretKey) {
         return jsonResponse({ error: 'กรุณาระบุ SUPABASE_URL และ API Key ให้ครบถ้วน' }, 400);
+      }
+
+      let supabaseUrl = '';
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'https:') {
+          return jsonResponse({ error: 'Supabase URL ต้องขึ้นต้นด้วย https://' }, 400);
+        }
+        supabaseUrl = `${parsed.protocol}//${parsed.host}`;
+      } catch {
+        return jsonResponse({ error: 'รูปแบบ SUPABASE_URL ไม่ถูกต้อง' }, 400);
+      }
+
+      if (secretKey.startsWith('sb_secret_')) {
+        return jsonResponse(
+          {
+            error:
+              'Supabase บล็อกคีย์ sb_secret_... เมื่อเรียกจากเบราว์เซอร์โดยตรง (GitHub Pages) กรุณาใช้ Legacy service_role JWT (ขึ้นต้นด้วย eyJ...) ในช่องนี้ หรือเชื่อมต่อผ่าน SupaPulse Backend Server URL แทน',
+          },
+          400
+        );
       }
       if (detectDirectKeyPrivilege(secretKey) === 'publishable') {
         return jsonResponse(
@@ -1169,18 +1258,33 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
       const nowIso = new Date().toISOString();
       const supabase = getDirectSupabaseClient();
-      const { data: dbUser, error: userErr } = await supabase
+      const escapedUsername = username.replace(/[\\%_]/g, '\\$&');
+      const { data: userRows, error: userErr } = await supabase
         .from('app_users')
         .select('*')
-        .ilike('username', username)
-        .maybeSingle();
+        .ilike('username', escapedUsername)
+        .limit(5);
 
       if (userErr) {
+        const msg = (userErr.message || '').toLowerCase();
+        if (msg.includes('forbidden use of secret api key in browser')) {
+          return jsonResponse(
+            {
+              error:
+                'Supabase บล็อกคีย์ sb_secret_ บนเบราว์เซอร์ กรุณากด "ตั้งค่า Supabase" แล้วใช้ Legacy service_role JWT (eyJ...) หรือเชื่อมต่อผ่าน Backend Server URL',
+            },
+            503
+          );
+        }
         return jsonResponse(
           { error: `ไม่สามารถอ่านตาราง app_users ใน Supabase ได้: ${userErr.message}` },
           503
         );
       }
+
+      const dbUser = (userRows ?? []).find(
+        (u) => String(u.username || '').trim().toLowerCase() === username.toLowerCase()
+      );
 
       if (!dbUser || !(await verifyPasswordScryptBrowser(password, String(dbUser.password_hash)))) {
         await supabase.from('app_auth_logs').insert({

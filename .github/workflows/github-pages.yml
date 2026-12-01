@@ -30,6 +30,8 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Typecheck & Build SupaPulse Dashboard
+        env:
+          VITE_SUPAPULSE_SERVER_URL: ${{ vars.SUPAPULSE_SERVER_URL }}
         run: |
           npm run lint
           npm run build

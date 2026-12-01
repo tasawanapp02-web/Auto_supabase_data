@@ -8,10 +8,11 @@ import {
   EyeOff,
   Loader2,
   Lock,
+  Server,
   ShieldCheck,
   User,
 } from 'lucide-react';
-import { apiFetch, isStaticHostMode } from '../lib/clientApi';
+import { apiFetch, getActiveClientMode, getRemoteServerUrl, isStaticHostMode } from '../lib/clientApi';
 import type { AuthUser, SupabaseSchemaDiagnostics } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -57,18 +58,50 @@ export function LoginView({
           password,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: {
+        error?: string;
+        message?: string;
+        token?: string;
+        user?: AuthUser;
+      } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          data = {};
+        }
+      }
+
       if (!res.ok) {
-        setErrorMsg(data.error || 'ไม่สามารถเข้าสู่ระบบได้');
+        setErrorMsg(
+          data.error ||
+            data.message ||
+            (res.status >= 500
+              ? 'ไม่สามารถติดต่อฐานข้อมูล Supabase หรือ Backend Server ได้'
+              : 'ไม่สามารถเข้าสู่ระบบได้')
+        );
+        return;
+      }
+      if (!data.token || !data.user) {
+        setErrorMsg('เซิร์ฟเวอร์ตอบกลับไม่ถูกต้อง (อาจติดหน้ายืนยันตัวตนหรือ CORS)');
         return;
       }
       onAuthenticated(data.token, data.user);
     } catch {
-      setErrorMsg('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้');
+      const activeMode = getActiveClientMode();
+      setErrorMsg(
+        activeMode === 'remote_server'
+          ? 'ไม่สามารถเชื่อมต่อ Backend Server URL ที่ระบุได้ (กรุณาตรวจสอบว่า Server เปิดสาธารณะและรองรับ CORS)'
+          : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้'
+      );
     } finally {
       setSubmitting(false);
     }
   }
+
+  const activeMode = getActiveClientMode();
+  const remoteServerUrl = getRemoteServerUrl();
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-10">
@@ -89,16 +122,27 @@ export function LoginView({
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           {supabaseDiagnostics && !supabaseDiagnostics.ready && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center justify-between gap-2">
-              <span>ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase หลัก</span>
-              {onOpenSetup && (
-                <button
-                  type="button"
-                  onClick={onOpenSetup}
-                  className="font-semibold text-amber-950 underline underline-offset-2 whitespace-nowrap shrink-0"
-                >
-                  ตั้งค่า Supabase
-                </button>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">
+                  {supabaseDiagnostics.errorDetail
+                    ? 'การเชื่อมต่อฐานข้อมูลยังไม่พร้อม'
+                    : 'ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase หลัก'}
+                </span>
+                {onOpenSetup && (
+                  <button
+                    type="button"
+                    onClick={onOpenSetup}
+                    className="font-semibold text-amber-950 underline underline-offset-2 whitespace-nowrap shrink-0"
+                  >
+                    ตั้งค่า Supabase
+                  </button>
+                )}
+              </div>
+              {supabaseDiagnostics.errorDetail && (
+                <div className="text-[11px] text-amber-900 break-words">
+                  {supabaseDiagnostics.errorDetail}
+                </div>
               )}
             </div>
           )}
@@ -125,6 +169,12 @@ export function LoginView({
                   {supabaseDiagnostics.supabaseUrl}
                 </div>
               )}
+              {activeMode === 'remote_server' && remoteServerUrl && (
+                <div className="inline-flex items-center gap-1 text-[11px] text-emerald-800 font-mono truncate max-w-full">
+                  <Server className="h-3 w-3 shrink-0" />
+                  <span className="truncate">Backend: {remoteServerUrl}</span>
+                </div>
+              )}
               {typeof supabaseDiagnostics.connectedProjectsCount === 'number' && (
                 <div className="text-[11px] text-emerald-800">
                   ฐานข้อมูล Supabase ที่เชื่อมต่อ: {supabaseDiagnostics.connectedProjectsCount} โปรเจค
@@ -139,7 +189,18 @@ export function LoginView({
           {errorMsg && (
             <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
-              <span>{errorMsg}</span>
+              <div className="space-y-1 flex-1 min-w-0">
+                <div className="break-words">{errorMsg}</div>
+                {onOpenSetup && (
+                  <button
+                    type="button"
+                    onClick={onOpenSetup}
+                    className="font-semibold text-rose-900 underline underline-offset-2"
+                  >
+                    เปิดหน้าตั้งค่าเชื่อมต่อ Supabase / Backend Server
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

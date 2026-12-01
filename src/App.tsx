@@ -124,7 +124,8 @@ export default function App() {
     setAuthChecking(true);
     try {
       const sysRes = await apiFetch('/api/system/status');
-      if (sysRes.ok) {
+      const sysCt = sysRes.headers.get('content-type') || '';
+      if (sysRes.ok && sysCt.includes('application/json')) {
         const sysData = (await sysRes.json()) as SupabaseSchemaDiagnostics;
         setSystemDiagnostics(sysData);
         setSupabaseSyncStatus(sysData);
@@ -134,6 +135,20 @@ export default function App() {
           }
           return;
         }
+      } else {
+        const fallbackDiag: SupabaseSchemaDiagnostics = {
+          configured: Boolean(getRemoteServerUrl()),
+          supabaseUrl: null,
+          ready: false,
+          missingTables: [],
+          permissionErrors: [],
+          errorDetail: `ไม่สามารถอ่านสถานะระบบจากเซิร์ฟเวอร์ได้ (HTTP ${sysRes.status})`,
+        };
+        setSystemDiagnostics(fallbackDiag);
+        if (!dismissedSetupGate) {
+          setShowSetupGate(true);
+        }
+        return;
       }
 
       const authRes = await apiFetch('/api/auth/status');
@@ -143,6 +158,21 @@ export default function App() {
         if (data.defaultAdminUsername) {
           setDefaultAdminUsername(data.defaultAdminUsername);
         }
+      }
+    } catch {
+      const networkDiag: SupabaseSchemaDiagnostics = {
+        configured: Boolean(getRemoteServerUrl()),
+        supabaseUrl: null,
+        ready: false,
+        missingTables: [],
+        permissionErrors: [],
+        errorDetail: getRemoteServerUrl()
+          ? 'ไม่สามารถเชื่อมต่อ Backend Server URL ได้ (อาจติด CORS หรือ URL ไม่เปิดสาธารณะ)'
+          : 'ไม่สามารถตรวจสอบการเชื่อมต่อฐานข้อมูลได้',
+      };
+      setSystemDiagnostics(networkDiag);
+      if (!dismissedSetupGate) {
+        setShowSetupGate(true);
       }
     } finally {
       setAuthChecking(false);
@@ -636,18 +666,20 @@ export default function App() {
         }}
         onRecheck={async () => {
           const sysRes = await apiFetch('/api/system/status');
-          if (sysRes.ok) {
-            const sysData = (await sysRes.json()) as SupabaseSchemaDiagnostics;
-            setSystemDiagnostics(sysData);
-            setSupabaseSyncStatus(sysData);
-            if (sysData.ready) {
-              const authRes = await apiFetch('/api/auth/status');
-              if (authRes.ok) {
-                const data = await authRes.json();
-                setNeedsBootstrap(Boolean(data.needsBootstrap));
-                if (data.defaultAdminUsername) {
-                  setDefaultAdminUsername(data.defaultAdminUsername);
-                }
+          const sysCt = sysRes.headers.get('content-type') || '';
+          if (!sysRes.ok || !sysCt.includes('application/json')) {
+            throw new Error(`ไม่สามารถตรวจสอบสถานะได้ (HTTP ${sysRes.status})`);
+          }
+          const sysData = (await sysRes.json()) as SupabaseSchemaDiagnostics;
+          setSystemDiagnostics(sysData);
+          setSupabaseSyncStatus(sysData);
+          if (sysData.ready) {
+            const authRes = await apiFetch('/api/auth/status');
+            if (authRes.ok) {
+              const data = await authRes.json();
+              setNeedsBootstrap(Boolean(data.needsBootstrap));
+              if (data.defaultAdminUsername) {
+                setDefaultAdminUsername(data.defaultAdminUsername);
               }
             }
           }

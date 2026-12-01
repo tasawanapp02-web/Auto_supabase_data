@@ -16,9 +16,11 @@ import {
 } from 'lucide-react';
 import {
   apiFetch,
+  getActiveClientMode,
   getRemoteServerUrl,
   isStaticHostMode,
   setRemoteServerUrl,
+  testRemoteServerConnection,
 } from '../lib/clientApi';
 import type { SupabaseSchemaDiagnostics } from '../types';
 
@@ -274,13 +276,16 @@ export function SupabaseSetupGate({
   const [secretKey, setSecretKey] = useState('');
   const [editingConnection, setEditingConnection] = useState(!diagnostics.configured);
   const [submitting, setSubmitting] = useState(false);
+  const [testingRemote, setTestingRemote] = useState(false);
   const [rechecking, setRechecking] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedSql, setCopiedSql] = useState<'full' | '42501' | ''>('');
   const [sqlViewMode, setSqlViewMode] = useState<'auto' | 'full' | '42501'>('auto');
   const [remoteUrlInput, setRemoteUrlInput] = useState(() => getRemoteServerUrl());
-  const [showRemoteBox, setShowRemoteBox] = useState(false);
+  const activeMode = getActiveClientMode();
   const staticHost = isStaticHostMode();
+  const isRemoteOrStatic = staticHost || activeMode === 'remote_server' || Boolean(remoteUrlInput);
+  const [showRemoteBox, setShowRemoteBox] = useState(() => staticHost || activeMode === 'remote_server');
 
   const preferFix42501 =
     sqlViewMode === '42501' ||
@@ -292,7 +297,37 @@ export function SupabaseSetupGate({
   async function handleConnectRemoteServer(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
-    setRemoteServerUrl(remoteUrlInput);
+    const trimmed = remoteUrlInput.trim();
+    if (!trimmed) {
+      setRemoteServerUrl('');
+      await handleRecheckClick();
+      return;
+    }
+
+    setTestingRemote(true);
+    try {
+      const check = await testRemoteServerConnection(trimmed);
+      if (!check.ok) {
+        setErrorMsg(check.error);
+        return;
+      }
+      setRemoteServerUrl(check.normalizedUrl);
+      setRemoteUrlInput(check.normalizedUrl);
+      onDiagnosticsUpdated(check.diagnostics);
+      await onRecheck();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ SupaPulse Backend Server ได้'
+      );
+    } finally {
+      setTestingRemote(false);
+    }
+  }
+
+  async function handleClearRemoteServer() {
+    setErrorMsg('');
+    setRemoteServerUrl('');
+    setRemoteUrlInput('');
     await handleRecheckClick();
   }
 
@@ -320,8 +355,8 @@ export function SupabaseSetupGate({
       }
       setEditingConnection(false);
       onDiagnosticsUpdated(data as SupabaseSchemaDiagnostics);
-    } catch {
-      setErrorMsg('ไม่สามารถติดต่อเซิร์ฟเวอร์ได้');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถติดต่อเซิร์ฟเวอร์ได้');
     } finally {
       setSubmitting(false);
     }
@@ -332,6 +367,8 @@ export function SupabaseSetupGate({
     setErrorMsg('');
     try {
       await onRecheck();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบการเชื่อมต่อได้');
     } finally {
       setRechecking(false);
     }
@@ -392,12 +429,14 @@ export function SupabaseSetupGate({
           </div>
         )}
 
-        {staticHost && (
+        {isRemoteOrStatic && (
           <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 font-semibold text-slate-800">
                 <Server className="h-4 w-4 text-emerald-600 shrink-0" />
-                <span>เชื่อมต่อผ่าน SupaPulse Backend Server URL (ทางเลือกสำหรับคีย์ sb_secret_)</span>
+                <span>
+                  วิธีที่ 1 (แนะนำสำหรับ GitHub Pages): เชื่อมต่อผ่าน SupaPulse Backend Server URL
+                </span>
               </div>
               <button
                 type="button"
@@ -409,34 +448,52 @@ export function SupabaseSetupGate({
             </div>
 
             {showRemoteBox && (
-              <form onSubmit={(e) => void handleConnectRemoteServer(e)} className="flex flex-col sm:flex-row gap-2 pt-1">
-                <input
-                  type="url"
-                  value={remoteUrlInput}
-                  onChange={(e) => setRemoteUrlInput(e.target.value)}
-                  placeholder="https://your-supapulse-server.run.app"
-                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
-                >
-                  เชื่อมต่อ Server
-                </button>
-              </form>
+              <div className="space-y-2.5 pt-1">
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  ระบุ URL ของเซิร์ฟเวอร์ SupaPulse ที่เปิดสาธารณะ (เช่น Cloud Run URL) เพื่อให้ GitHub Pages
+                  ใช้บัญชีผู้ใช้และการเชื่อมต่อ Supabase เดียวกันโดยไม่ต้องใส่ Secret Key บนเบราว์เซอร์
+                </p>
+                <form onSubmit={(e) => void handleConnectRemoteServer(e)} className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={remoteUrlInput}
+                    onChange={(e) => setRemoteUrlInput(e.target.value)}
+                    placeholder="https://your-supapulse-server.run.app"
+                    className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={testingRemote}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {testingRemote && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    เชื่อมต่อ Server
+                  </button>
+                  {activeMode === 'remote_server' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearRemoteServer()}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+                    >
+                      สลับไปเชื่อมต่อตรง
+                    </button>
+                  )}
+                </form>
+              </div>
             )}
           </div>
         )}
 
         {(!diagnostics.configured || editingConnection) && (
           <form onSubmit={handleConnect} className="space-y-4">
-            <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-900">
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 px-4 py-3 text-xs text-sky-900 leading-relaxed">
               {staticHost ? (
                 <>
-                  เชื่อมต่อ Supabase โดยตรงจากเบราว์เซอร์ด้วย <code className="font-mono">SUPABASE_URL</code> และ{' '}
-                  <code className="font-mono">service_role</code> JWT (<code className="font-mono">eyJ...</code>)
-                  หรือ <code className="font-mono">anon</code> key (หมายเหตุ: Supabase บล็อกคีย์{' '}
-                  <code className="font-mono">sb_secret_</code> เมื่อเรียกจากเบราว์เซอร์โดยตรง)
+                  <span className="font-semibold">วิธีที่ 2: เชื่อมต่อ Supabase โดยตรงจากเบราว์เซอร์</span>{' '}
+                  ต้องใช้ <code className="font-mono font-semibold">SUPABASE_URL</code> และ{' '}
+                  <code className="font-mono font-semibold">Legacy service_role JWT (eyJ...)</code>{' '}
+                  (คีย์ <code className="font-mono">sb_secret_</code> จะถูก Supabase บล็อกเมื่อเรียกจากเบราว์เซอร์
+                  และคีย์ <code className="font-mono">anon</code> ไม่สามารถอ่านตารางผู้ใช้ที่เปิด RLS ได้)
                 </>
               ) : (
                 <>
@@ -469,7 +526,9 @@ export function SupabaseSetupGate({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Supabase Secret Key (SUPABASE_SECRET_KEY)
+                  {staticHost
+                    ? 'Supabase Legacy service_role JWT (eyJ...)'
+                    : 'Supabase Secret Key (SUPABASE_SECRET_KEY)'}
                 </label>
                 <div className="relative">
                   <KeyRound className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -478,7 +537,11 @@ export function SupabaseSetupGate({
                     required
                     value={secretKey}
                     onChange={(e) => setSecretKey(e.target.value)}
-                    placeholder="sb_secret_... หรือ eyJ... (service_role)"
+                    placeholder={
+                      staticHost
+                        ? 'eyJhbGciOi... (Legacy service_role JWT)'
+                        : 'sb_secret_... หรือ eyJ... (service_role)'
+                    }
                     className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
                   />
                 </div>

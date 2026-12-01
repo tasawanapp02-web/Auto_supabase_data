@@ -223,11 +223,74 @@ async function recordUsageAudit(
   }
 }
 
+function isAllowedCorsOrigin(origin: string | undefined): string | null {
+  if (!origin) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return null;
+  }
+
+  const normalizedOrigin = `${parsed.protocol}//${parsed.host}`;
+  const hostname = parsed.hostname.toLowerCase();
+
+  // GitHub Pages user/org origins (https://<owner>.github.io)
+  if (parsed.protocol === 'https:' && /^[a-z0-9-]+\.github\.io$/i.test(hostname)) {
+    return normalizedOrigin;
+  }
+
+  // Local development origins
+  if (
+    parsed.protocol === 'http:' &&
+    (hostname === 'localhost' || hostname === '127.0.0.1') &&
+    (parsed.port === '3000' || parsed.port === '5173' || parsed.port === '4173')
+  ) {
+    return normalizedOrigin;
+  }
+
+  // Configured APP_URL / ALLOWED_ORIGINS
+  const extraOrigins = [
+    process.env.APP_URL,
+    ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : []),
+  ]
+    .map((v) => (v || '').trim())
+    .filter((v) => v && v !== 'MY_APP_URL');
+
+  for (const candidate of extraOrigins) {
+    try {
+      const candidateUrl = new URL(candidate);
+      if (`${candidateUrl.protocol}//${candidateUrl.host}` === normalizedOrigin) {
+        return normalizedOrigin;
+      }
+    } catch {
+      // ignore invalid origin entries
+    }
+  }
+
+  return null;
+}
+
 async function startServer() {
   await bootstrapEnvSupabase();
 
   const app = express();
   app.set('trust proxy', true);
+  app.use((req: Request, res: Response, next) => {
+    const allowedOrigin = isAllowedCorsOrigin(req.headers.origin);
+    if (allowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Max-Age', '600');
+    }
+    if (req.method === 'OPTIONS' && req.path.startsWith('/api/')) {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: '512kb' }));
 
   const server = http.createServer(app);
