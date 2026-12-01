@@ -8,6 +8,7 @@ export interface SupabaseProject {
   project_name: string;
   operation_desc: string;
   project_email: string;
+  app_page_url: string;
   supabase_url: string;
   key_preview: string;
   trigger_mode: TriggerMode;

@@ -1,8 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { scrypt } from 'scrypt-js';
 import type {
   AnalyticsResponse,
-  AppUserItem,
-  AuthUsageLog,
   AuthUser,
   LogStatus,
   NotificationItem,
@@ -15,17 +14,10 @@ import type {
   TriggerSource,
 } from '../types';
 
-export type ClientBackendMode = 'server' | 'remote_server' | 'direct_supabase' | 'browser_local';
+export type ClientBackendMode = 'server' | 'remote_server' | 'direct_supabase';
 
 const REMOTE_SERVER_STORAGE_KEY = 'supapulse_remote_server_url';
-const BROWSER_MODE_FLAG_KEY = 'supapulse_gh_browser_mode';
 const SUPABASE_SESSION_KEY = 'supapulse_gh_supabase_conn';
-const LOCAL_PROJECTS_KEY = 'supapulse_local_projects_v1';
-const LOCAL_LOGS_KEY = 'supapulse_local_logs_v1';
-const LOCAL_NOTIFS_KEY = 'supapulse_local_notifications_v1';
-const LOCAL_SETTINGS_KEY = 'supapulse_local_settings_v1';
-const LOCAL_USERS_KEY = 'supapulse_local_users_v1';
-const LOCAL_AUTH_LOGS_KEY = 'supapulse_local_auth_logs_v1';
 
 const REQUIRED_TABLES = [
   'supapulse_projects',
@@ -46,19 +38,6 @@ let directSupabaseKey = '';
 let directClient: SupabaseClient | null = null;
 let staticSchedulerTimer: ReturnType<typeof setInterval> | null = null;
 let staticSchedulerBusy = false;
-
-interface StoredProjectInternal extends SupabaseProject {
-  api_key_raw?: string;
-}
-
-interface StoredLocalUser {
-  id: string;
-  username: string;
-  password_hash: string;
-  role: 'admin' | 'operator';
-  last_login_at: string | null;
-  created_at: string;
-}
 
 const DEFAULT_SETTINGS: NotificationSettings = {
   realtime_toast: true,
@@ -106,20 +85,14 @@ export function setRemoteServerUrl(url: string): void {
 }
 
 export function isStaticHostMode(): boolean {
-  return detectedMode !== null && detectedMode !== 'server' && detectedMode !== 'remote_server';
+  return detectedMode === 'direct_supabase';
 }
 
 export function getActiveClientMode(): ClientBackendMode {
   return detectedMode ?? 'server';
 }
 
-export function enableBrowserLocalWorkspace(): void {
-  localStorage.setItem(BROWSER_MODE_FLAG_KEY, '1');
-  detectedMode = 'browser_local';
-}
-
 export function resetStaticConnectionMode(): void {
-  localStorage.removeItem(BROWSER_MODE_FLAG_KEY);
   sessionStorage.removeItem(SUPABASE_SESSION_KEY);
   directSupabaseUrl = '';
   directSupabaseKey = '';
@@ -132,21 +105,35 @@ function loadSavedDirectSupabase(): void {
   if (directSupabaseUrl && directSupabaseKey) return;
   try {
     const raw = sessionStorage.getItem(SUPABASE_SESSION_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as { url?: string; key?: string };
-    if (parsed.url && parsed.key) {
-      directSupabaseUrl = parsed.url;
-      directSupabaseKey = parsed.key;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { url?: string; key?: string };
+      if (parsed.url && parsed.key) {
+        directSupabaseUrl = parsed.url.trim().replace(/\/+$/, '');
+        directSupabaseKey = parsed.key.trim();
+        return;
+      }
     }
   } catch {
     // ignore
   }
+  const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const envUrl = (viteEnv?.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const envKey = (viteEnv?.VITE_SUPABASE_KEY || viteEnv?.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (envUrl && envKey) {
+    directSupabaseUrl = envUrl;
+    directSupabaseKey = envKey;
+  }
+}
+
+function hasDirectSupabaseConfig(): boolean {
+  loadSavedDirectSupabase();
+  return Boolean(directSupabaseUrl && directSupabaseKey);
 }
 
 function getDirectSupabaseClient(): SupabaseClient {
   loadSavedDirectSupabase();
   if (!directSupabaseUrl || !directSupabaseKey) {
-    throw new Error('ยังไม่ได้เชื่อมต่อ Supabase');
+    throw new Error('ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase');
   }
   if (!directClient) {
     directClient = createClient(directSupabaseUrl, directSupabaseKey, {
@@ -184,19 +171,35 @@ function computeNextRunIso(scheduleMinutes: number, fromDate = new Date()): stri
   return new Date(fromDate.getTime() + scheduleMinutes * 60_000).toISOString();
 }
 
-async function hashBrowserPassword(password: string, existingSalt?: string): Promise<string> {
-  const salt = existingSalt || randomHex(16);
-  const enc = new TextEncoder().encode(`${salt}:${password}`);
-  const digest = await crypto.subtle.digest('SHA-256', enc);
-  const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  return `websha256$${salt}$${hashHex}`;
+// Matches server/auth.ts crypto.scryptSync(password, salt, 64) parameters (N=16384, r=8, p=1, dkLen=64)
+async function hashPasswordScryptBrowser(password: string): Promise<string> {
+  const salt = randomHex(16);
+  const enc = new TextEncoder();
+  const derived = await scrypt(enc.encode(password), enc.encode(salt), 16384, 8, 1, 64);
+  const hex = Array.from(derived, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `scrypt$${salt}$${hex}`;
 }
 
-async function verifyBrowserPassword(password: string, storedHash: string): Promise<boolean> {
+async function verifyPasswordScryptBrowser(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'websha256') return false;
-  const candidate = await hashBrowserPassword(password, parts[1]);
-  return candidate === storedHash;
+  if (parts.length !== 3 || parts[0] !== 'scrypt') {
+    return false;
+  }
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex || expectedHex.length % 2 !== 0) return false;
+  try {
+    const enc = new TextEncoder();
+    const derived = await scrypt(enc.encode(password), enc.encode(salt), 16384, 8, 1, 64);
+    if (derived.length * 2 !== expectedHex.length) return false;
+    let diff = 0;
+    for (let i = 0; i < derived.length; i++) {
+      const expectedByte = parseInt(expectedHex.slice(i * 2, i * 2 + 2), 16);
+      diff |= derived[i] ^ expectedByte;
+    }
+    return diff === 0;
+  } catch {
+    return false;
+  }
 }
 
 function buildHeaders(apiKey: string, extra?: Record<string, string>): Record<string, string> {
@@ -384,26 +387,6 @@ async function performDirectFetchTrigger(params: {
   }
 }
 
-/* ---------------- Browser Local Workspace Store ---------------- */
-
-function readLocalJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocalJson<T>(key: string, value: T): void {
-  localStorage.setItem(key, JSON.stringify(value));
-}
-
-function stripProjectKey(p: StoredProjectInternal): SupabaseProject {
-  const { api_key_raw: _ignored, ...pub } = p;
-  return pub;
-}
-
 function buildAnalyticsFromData(
   daysCount: number,
   projects: SupabaseProject[],
@@ -490,136 +473,6 @@ function buildAnalyticsFromData(
   };
 }
 
-function recordLocalAuthLog(username: string, action: string, status: 'success' | 'error', detail: string) {
-  const logs = readLocalJson<AuthUsageLog[]>(LOCAL_AUTH_LOGS_KEY, []);
-  logs.unshift({
-    id: makeUuid(),
-    username,
-    action,
-    status,
-    detail,
-    ip_address: 'github-pages-browser',
-    user_agent: navigator.userAgent.slice(0, 120),
-    created_at: new Date().toISOString(),
-  });
-  writeLocalJson(LOCAL_AUTH_LOGS_KEY, logs.slice(0, 150));
-}
-
-async function executeLocalProjectTrigger(projectId: string, source: TriggerSource) {
-  const projects = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []);
-  const idx = projects.findIndex((p) => p.id === projectId);
-  if (idx === -1) return null;
-
-  const proj = projects[idx];
-  const nowIso = new Date().toISOString();
-  const apiKey = proj.api_key_raw || '';
-
-  let status: LogStatus = 'error';
-  let httpStatus: number | null = null;
-  let latencyMs = 0;
-  let responseSummary = '';
-  let errorMessage: string | null = null;
-
-  if (!apiKey) {
-    responseSummary = 'ไม่พบ API Key สำหรับเชื่อมต่อ';
-    errorMessage = 'กรุณาระบุ API Key ในหน้าแก้ไขฐานข้อมูล';
-  } else {
-    const callRes = await performDirectFetchTrigger({
-      supabaseUrl: proj.supabase_url,
-      apiKey,
-      triggerMode: proj.trigger_mode,
-      targetResource: proj.target_resource,
-      projectId: proj.id,
-      projectName: proj.project_name,
-      source,
-    });
-    httpStatus = callRes.httpStatus;
-    latencyMs = callRes.latencyMs;
-    responseSummary = callRes.summary;
-    errorMessage = callRes.errorMessage;
-    status = callRes.ok ? (latencyMs > proj.latency_threshold_ms ? 'warning' : 'success') : 'error';
-  }
-
-  const nextRunAt = proj.is_active ? computeNextRunIso(proj.schedule_minutes) : null;
-  const newLog: TriggerLog = {
-    id: makeUuid(),
-    project_id: proj.id,
-    project_name: proj.project_name,
-    color_tag: proj.color_tag,
-    trigger_source: source,
-    trigger_mode: proj.trigger_mode,
-    status,
-    http_status: httpStatus,
-    latency_ms: latencyMs,
-    response_summary: responseSummary,
-    error_message: errorMessage,
-    triggered_at: nowIso,
-  };
-
-  const logs = readLocalJson<TriggerLog[]>(LOCAL_LOGS_KEY, []);
-  logs.unshift(newLog);
-  writeLocalJson(LOCAL_LOGS_KEY, logs.slice(0, 300));
-
-  const projLogs = logs.filter((l) => l.project_id === proj.id);
-  const okRuns = projLogs.filter((l) => l.status === 'success' || l.status === 'warning').length;
-  const latAvg =
-    projLogs.length > 0
-      ? Math.round(projLogs.reduce((a, l) => a + l.latency_ms, 0) / projLogs.length)
-      : 0;
-
-  const updatedProj: StoredProjectInternal = {
-    ...proj,
-    last_triggered_at: nowIso,
-    last_status: status,
-    last_latency_ms: latencyMs,
-    next_run_at: nextRunAt,
-    updated_at: nowIso,
-    total_runs: projLogs.length,
-    success_runs: okRuns,
-    avg_latency_ms: latAvg,
-  };
-  projects[idx] = updatedProj;
-  writeLocalJson(LOCAL_PROJECTS_KEY, projects);
-
-  emitStaticEvent('trigger:log', newLog);
-  const publicProj = stripProjectKey(updatedProj);
-  emitStaticEvent('project:updated', publicProj);
-
-  let createdNotification: NotificationItem | null = null;
-  const shouldNotify =
-    (status === 'success' && proj.notify_on_success) ||
-    (status === 'warning' && (proj.notify_on_success || proj.notify_on_error)) ||
-    (status === 'error' && proj.notify_on_error);
-
-  if (shouldNotify) {
-    createdNotification = {
-      id: makeUuid(),
-      project_id: proj.id,
-      project_name: proj.project_name,
-      severity: status === 'success' ? 'success' : status === 'warning' ? 'warning' : 'error',
-      title:
-        status === 'success'
-          ? `กระตุ้น ${proj.project_name} สำเร็จ`
-          : status === 'warning'
-            ? `${proj.project_name} ตอบสนองช้ากว่าเกณฑ์ (${latencyMs}ms)`
-            : `กระตุ้น ${proj.project_name} ไม่สำเร็จ`,
-      message:
-        status === 'error'
-          ? `${errorMessage ?? responseSummary} · แจ้งเตือนไปยัง ${proj.project_email}`
-          : `${responseSummary} · ผู้รับ: ${proj.project_email}`,
-      channel: 'realtime',
-      is_read: false,
-      created_at: nowIso,
-    };
-    const notifs = readLocalJson<NotificationItem[]>(LOCAL_NOTIFS_KEY, []);
-    notifs.unshift(createdNotification);
-    writeLocalJson(LOCAL_NOTIFS_KEY, notifs.slice(0, 100));
-    emitStaticEvent('notification:new', createdNotification);
-  }
-
-  return { log: newLog, project: publicProj, notification: createdNotification };
-}
-
 /* ---------------- Direct Supabase Mode ---------------- */
 
 async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnostics> {
@@ -632,7 +485,7 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
       ready: false,
       missingTables: [...REQUIRED_TABLES],
       permissionErrors: [],
-      errorDetail: 'ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase (โหมด GitHub Pages)',
+      errorDetail: 'ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase (รหัสผ่านเข้าสู่ระบบอ่านจากฐานข้อมูล Supabase เท่านั้น)',
     };
   }
 
@@ -661,7 +514,7 @@ async function checkDirectSupabaseDiagnostics(): Promise<SupabaseSchemaDiagnosti
           missingTables: [],
           permissionErrors: [table],
           errorDetail:
-            'Supabase บล็อกการใช้คีย์ sb_secret_ บนเบราว์เซอร์โดยตรง กรุณาใช้ Legacy service_role JWT (eyJ...) หรือ Anon Key พร้อมเปิดสิทธิ์ตาราง หรือสลับเป็นโหมดเบราว์เซอร์ทันที',
+            'Supabase บล็อกการใช้คีย์ sb_secret_ บนเบราว์เซอร์โดยตรง กรุณาใช้ Legacy service_role JWT (eyJ...) หรือเชื่อมต่อผ่าน Backend Server URL',
         };
       }
       if (error.code === 'PGRST205' || msg.includes('schema cache') || status === 404) {
@@ -725,6 +578,7 @@ async function listDirectProjects(): Promise<SupabaseProject[]> {
       project_name: String(row.project_name),
       operation_desc: String(row.operation_desc),
       project_email: String(row.project_email),
+      app_page_url: row.app_page_url ? String(row.app_page_url) : '',
       supabase_url: String(row.supabase_url),
       key_preview: String(row.key_preview),
       trigger_mode: row.trigger_mode as TriggerMode,
@@ -762,7 +616,6 @@ async function executeDirectProjectTrigger(projectId: string, source: TriggerSou
   if (!record) return null;
 
   const rawStored = String(record.api_key_encrypted || '');
-  // In browser direct mode we store plain key with 'plain:' prefix or fallback to directSupabaseKey if matching host
   const apiKey = rawStored.startsWith('plain:')
     ? rawStored.slice(6)
     : record.supabase_url === directSupabaseUrl
@@ -930,7 +783,7 @@ function buildMetricsFromDirect(project: SupabaseProject, apiKey?: string): Prom
   );
 }
 
-/* ---------------- Auto Scheduler for Static Mode ---------------- */
+/* ---------------- Auto Scheduler for Static Direct Supabase Mode ---------------- */
 
 export function startStaticAutoScheduler(): void {
   if (staticSchedulerTimer || !isStaticHostMode()) return;
@@ -938,18 +791,7 @@ export function startStaticAutoScheduler(): void {
     if (staticSchedulerBusy) return;
     staticSchedulerBusy = true;
     try {
-      const nowMs = Date.now();
-      if (detectedMode === 'browser_local') {
-        const projects = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []);
-        for (const proj of projects) {
-          if (proj.is_active && proj.schedule_minutes > 0) {
-            const dueMs = proj.next_run_at ? Date.parse(proj.next_run_at) : 0;
-            if (!proj.next_run_at || dueMs <= nowMs) {
-              await executeLocalProjectTrigger(proj.id, 'auto_schedule');
-            }
-          }
-        }
-      } else if (detectedMode === 'direct_supabase' && directSupabaseUrl && directSupabaseKey) {
+      if (detectedMode === 'direct_supabase' && directSupabaseUrl && directSupabaseKey) {
         const supabase = getDirectSupabaseClient();
         const { data } = await supabase
           .from('supapulse_projects')
@@ -1006,18 +848,7 @@ async function detectModeIfNeeded(): Promise<ClientBackendMode> {
   }
 
   loadSavedDirectSupabase();
-  if (directSupabaseUrl && directSupabaseKey) {
-    detectedMode = 'direct_supabase';
-    return detectedMode;
-  }
-
-  if (localStorage.getItem(BROWSER_MODE_FLAG_KEY) === '1') {
-    detectedMode = 'browser_local';
-    return detectedMode;
-  }
-
-  // On static hosting (e.g. GitHub Pages) default to browser_local so LoginView works immediately on first load
-  detectedMode = 'browser_local';
+  detectedMode = 'direct_supabase';
   return detectedMode;
 }
 
@@ -1033,7 +864,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     return fetch(`${base}${path}`, init);
   }
 
-  // Static GitHub Pages Mode ('direct_supabase' or 'browser_local')
+  // Static GitHub Pages Mode ('direct_supabase' — passwords and data read strictly from Supabase)
   const method = (init?.method || 'GET').toUpperCase();
   const parsedUrl = new URL(path, 'https://supapulse.local');
   const pathname = parsedUrl.pathname;
@@ -1045,17 +876,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
   try {
     // 1. System Status & Connect
     if (pathname === '/api/system/status' && method === 'GET') {
-      if (mode === 'browser_local') {
-        return jsonResponse({
-          configured: true,
-          envConfigured: false,
-          supabaseUrl: 'browser-workspace://github-pages',
-          ready: true,
-          missingTables: [],
-          permissionErrors: [],
-          errorDetail: null,
-        });
-      }
       const diag = await checkDirectSupabaseDiagnostics();
       return jsonResponse(diag);
     }
@@ -1070,30 +890,33 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       directSupabaseKey = secretKey;
       directClient = null;
       sessionStorage.setItem(SUPABASE_SESSION_KEY, JSON.stringify({ url: supabaseUrl, key: secretKey }));
-      localStorage.removeItem(BROWSER_MODE_FLAG_KEY);
       detectedMode = 'direct_supabase';
 
       const diag = await checkDirectSupabaseDiagnostics();
       return jsonResponse(diag);
     }
 
-    // 2. Auth Status / Bootstrap / Login
+    // 2. Auth Status / Bootstrap / Login (Strictly Supabase app_users)
     if (pathname === '/api/auth/status' && method === 'GET') {
-      if (mode === 'browser_local') {
-        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
+      if (!hasDirectSupabaseConfig()) {
         return jsonResponse({
           authenticated: false,
           user: null,
-          needsBootstrap: localUsers.length === 0,
-          defaultAdminUsername: localUsers[0]?.username || 'admin',
-          supabaseReady: true,
+          needsBootstrap: false,
+          defaultAdminUsername: 'admin',
+          supabaseReady: false,
         });
       }
-
       const supabase = getDirectSupabaseClient();
       const { count, error } = await supabase.from('app_users').select('id', { count: 'exact', head: true });
       if (error) {
-        return jsonResponse({ error: error.message, supabaseReady: false }, 503);
+        return jsonResponse({
+          authenticated: false,
+          user: null,
+          needsBootstrap: false,
+          defaultAdminUsername: 'admin',
+          supabaseReady: false,
+        });
       }
       return jsonResponse({
         authenticated: false,
@@ -1105,6 +928,23 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/bootstrap' && method === 'POST') {
+      if (!hasDirectSupabaseConfig()) {
+        return jsonResponse(
+          { error: 'กรุณาเชื่อมต่อฐานข้อมูล Supabase ก่อน (บัญชีและรหัสผ่านอ่านจากฐานข้อมูล Supabase เท่านั้น)' },
+          503
+        );
+      }
+      const supabase = getDirectSupabaseClient();
+      const { count, error: countErr } = await supabase
+        .from('app_users')
+        .select('id', { count: 'exact', head: true });
+      if (countErr) {
+        return jsonResponse({ error: countErr.message }, 503);
+      }
+      if (Number(count ?? 0) > 0) {
+        return jsonResponse({ error: 'ระบบได้ตั้งค่าผู้ดูแลระบบใน Supabase แล้ว กรุณาเข้าสู่ระบบปกติ' }, 409);
+      }
+
       const username = String(body.username || 'admin').trim();
       const password = String(body.password || '');
       if (!/^[a-zA-Z0-9_.-]{3,40}$/.test(username)) {
@@ -1115,29 +955,8 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       }
       const userId = makeUuid();
       const nowIso = new Date().toISOString();
-      const passwordHash = await hashBrowserPassword(password);
+      const passwordHash = await hashPasswordScryptBrowser(password);
 
-      if (mode === 'browser_local') {
-        const existing = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
-        if (existing.length > 0) {
-          return jsonResponse({ error: 'มีบัญชีผู้ดูแลระบบอยู่แล้ว กรุณาเข้าสู่ระบบปกติ' }, 409);
-        }
-        const newUser: StoredLocalUser = {
-          id: userId,
-          username,
-          password_hash: passwordHash,
-          role: 'admin',
-          last_login_at: nowIso,
-          created_at: nowIso,
-        };
-        writeLocalJson(LOCAL_USERS_KEY, [newUser]);
-        enableBrowserLocalWorkspace();
-        recordLocalAuthLog(username, 'bootstrap_admin', 'success', 'ตั้งค่าผู้ดูแลระบบเริ่มต้นบน GitHub Pages สำเร็จ');
-        const user: AuthUser = { id: userId, username, role: 'admin' };
-        return jsonResponse({ token: `gh-local:${userId}`, user }, 201);
-      }
-
-      const supabase = getDirectSupabaseClient();
       const { error } = await supabase.from('app_users').insert({
         id: userId,
         username,
@@ -1152,7 +971,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         username,
         action: 'bootstrap_admin',
         status: 'success',
-        detail: 'ตั้งค่าผู้ดูแลระบบเริ่มต้นผ่าน GitHub Pages',
+        detail: 'ตั้งค่าผู้ดูแลระบบเริ่มต้นบนฐานข้อมูล Supabase สำเร็จ',
         ip_address: 'github-pages',
         user_agent: navigator.userAgent.slice(0, 120),
         created_at: nowIso,
@@ -1162,40 +981,40 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/login' && method === 'POST') {
+      if (!hasDirectSupabaseConfig()) {
+        return jsonResponse(
+          { error: 'ยังไม่ได้เชื่อมต่อฐานข้อมูล Supabase กรุณากด "ตั้งค่า Supabase" ก่อนเข้าสู่ระบบ (รหัสผ่านอ่านจากฐานข้อมูล Supabase เท่านั้น)' },
+          503
+        );
+      }
       const username = String(body.username || '').trim();
       const password = String(body.password || '');
-      const nowIso = new Date().toISOString();
-
-      if (mode === 'browser_local') {
-        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
-        const idx = localUsers.findIndex((u) => u.username.toLowerCase() === username.toLowerCase());
-        const found = idx >= 0 ? localUsers[idx] : null;
-        if (!found || !(await verifyBrowserPassword(password, found.password_hash))) {
-          recordLocalAuthLog(username, 'login_failed', 'error', 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
-          return jsonResponse({ error: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' }, 401);
-        }
-        localUsers[idx] = { ...found, last_login_at: nowIso };
-        writeLocalJson(LOCAL_USERS_KEY, localUsers);
-        enableBrowserLocalWorkspace();
-        recordLocalAuthLog(found.username, 'login_success', 'success', 'เข้าสู่ระบบสำเร็จ');
-        const user: AuthUser = { id: found.id, username: found.username, role: found.role };
-        return jsonResponse({ token: `gh-local:${found.id}`, user });
+      if (!username || !password) {
+        return jsonResponse({ error: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่าน' }, 400);
       }
 
+      const nowIso = new Date().toISOString();
       const supabase = getDirectSupabaseClient();
-      const { data: dbUser } = await supabase
+      const { data: dbUser, error: userErr } = await supabase
         .from('app_users')
         .select('*')
         .ilike('username', username)
         .maybeSingle();
 
-      if (!dbUser || !(await verifyBrowserPassword(password, String(dbUser.password_hash)))) {
+      if (userErr) {
+        return jsonResponse(
+          { error: `ไม่สามารถอ่านตาราง app_users ใน Supabase ได้: ${userErr.message}` },
+          503
+        );
+      }
+
+      if (!dbUser || !(await verifyPasswordScryptBrowser(password, String(dbUser.password_hash)))) {
         await supabase.from('app_auth_logs').insert({
           id: makeUuid(),
           username,
           action: 'login_failed',
           status: 'error',
-          detail: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (หรือบัญชีถูกสร้างจาก Node.js scrypt)',
+          detail: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง (ตรวจสอบจาก Supabase app_users)',
           ip_address: 'github-pages',
           user_agent: navigator.userAgent.slice(0, 120),
           created_at: nowIso,
@@ -1209,7 +1028,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         username: String(dbUser.username),
         action: 'login_success',
         status: 'success',
-        detail: 'เข้าสู่ระบบสำเร็จผ่าน GitHub Pages',
+        detail: 'เข้าสู่ระบบสำเร็จ (ตรวจสอบจาก Supabase app_users)',
         ip_address: 'github-pages',
         user_agent: navigator.userAgent.slice(0, 120),
         created_at: nowIso,
@@ -1228,28 +1047,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/users' && method === 'GET') {
-      if (mode === 'browser_local') {
-        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
-        const users: AppUserItem[] = localUsers.map((u) => ({
-          id: u.id,
-          username: u.username,
-          role: u.role,
-          supabase_synced: false,
-          last_login_at: u.last_login_at,
-          created_at: u.created_at,
-        }));
-        return jsonResponse({
-          users,
-          supabaseStatus: {
-            configured: true,
-            supabaseUrl: 'browser-workspace://github-pages',
-            ready: true,
-            missingTables: [],
-            permissionErrors: [],
-            errorDetail: null,
-          },
-        });
-      }
       const supabase = getDirectSupabaseClient();
       const { data } = await supabase
         .from('app_users')
@@ -1278,29 +1075,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       }
       const nowIso = new Date().toISOString();
       const id = makeUuid();
-      const passwordHash = await hashBrowserPassword(password);
-
-      if (mode === 'browser_local') {
-        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
-        if (localUsers.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
-          return jsonResponse({ error: 'มีชื่อผู้ใช้นี้ในระบบแล้ว' }, 409);
-        }
-        const created: StoredLocalUser = {
-          id,
-          username,
-          password_hash: passwordHash,
-          role,
-          last_login_at: null,
-          created_at: nowIso,
-        };
-        localUsers.push(created);
-        writeLocalJson(LOCAL_USERS_KEY, localUsers);
-        recordLocalAuthLog(username, 'user_created', 'success', `สร้างบัญชีผู้ใช้ ${username} (${role})`);
-        return jsonResponse(
-          { user: { id, username, role, supabase_synced: false, last_login_at: null, created_at: nowIso } },
-          201
-        );
-      }
+      const passwordHash = await hashPasswordScryptBrowser(password);
 
       const supabase = getDirectSupabaseClient();
       const { error } = await supabase.from('app_users').insert({
@@ -1311,6 +1086,16 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         created_at: nowIso,
       });
       if (error) return jsonResponse({ error: error.message }, 400);
+      await supabase.from('app_auth_logs').insert({
+        id: makeUuid(),
+        username,
+        action: 'user_created',
+        status: 'success',
+        detail: `สร้างบัญชีผู้ใช้ ${username} (${role}) ลง Supabase`,
+        ip_address: 'github-pages',
+        user_agent: navigator.userAgent.slice(0, 120),
+        created_at: nowIso,
+      });
       return jsonResponse({ user: { id, username, role, supabase_synced: true, last_login_at: null, created_at: nowIso } }, 201);
     }
 
@@ -1320,36 +1105,14 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       if (password.length < 8) {
         return jsonResponse({ error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 8 ตัวอักษร' }, 400);
       }
-      const passwordHash = await hashBrowserPassword(password);
-      if (mode === 'browser_local') {
-        const localUsers = readLocalJson<StoredLocalUser[]>(LOCAL_USERS_KEY, []);
-        const idx = localUsers.findIndex((u) => u.id === userId);
-        if (idx === -1) return jsonResponse({ error: 'ไม่พบบัญชีผู้ใช้' }, 404);
-        localUsers[idx] = { ...localUsers[idx], password_hash: passwordHash };
-        writeLocalJson(LOCAL_USERS_KEY, localUsers);
-        recordLocalAuthLog(localUsers[idx].username, 'password_updated', 'success', 'เปลี่ยนรหัสผ่านสำเร็จ');
-        return jsonResponse({ ok: true });
-      }
+      const passwordHash = await hashPasswordScryptBrowser(password);
       const supabase = getDirectSupabaseClient();
-      await supabase.from('app_users').update({ password_hash: passwordHash }).eq('id', userId);
+      const { error } = await supabase.from('app_users').update({ password_hash: passwordHash }).eq('id', userId);
+      if (error) return jsonResponse({ error: error.message }, 400);
       return jsonResponse({ ok: true });
     }
 
     if (pathname === '/api/auth/logs' && method === 'GET') {
-      if (mode === 'browser_local') {
-        const logs = readLocalJson<AuthUsageLog[]>(LOCAL_AUTH_LOGS_KEY, []);
-        return jsonResponse({
-          logs,
-          supabaseStatus: {
-            configured: true,
-            supabaseUrl: 'browser-workspace://github-pages',
-            ready: true,
-            missingTables: [],
-            permissionErrors: [],
-            errorDetail: null,
-          },
-        });
-      }
       const supabase = getDirectSupabaseClient();
       const { data } = await supabase
         .from('app_auth_logs')
@@ -1360,19 +1123,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/auth/verify-supabase' && method === 'POST') {
-      if (mode === 'browser_local') {
-        return jsonResponse({
-          ok: true,
-          supabaseStatus: {
-            configured: true,
-            supabaseUrl: 'browser-workspace://github-pages',
-            ready: true,
-            missingTables: [],
-            permissionErrors: [],
-            errorDetail: null,
-          },
-        });
-      }
       const supabaseStatus = await checkDirectSupabaseDiagnostics();
       return jsonResponse({ ok: supabaseStatus.ready, supabaseStatus });
     }
@@ -1393,10 +1143,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     // 4. Projects CRUD & Triggers
     if (pathname === '/api/projects' && method === 'GET') {
-      if (mode === 'browser_local') {
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []).map(stripProjectKey);
-        return jsonResponse({ projects: list });
-      }
       return jsonResponse({ projects: await listDirectProjects() });
     }
 
@@ -1407,52 +1153,27 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       const scheduleMinutes = Math.max(0, Math.min(Number(body.schedule_minutes ?? 360) || 0, 10080));
       const isActive = body.is_active !== false;
       const triggerMode = (body.trigger_mode as TriggerMode) || 'rest_heartbeat';
-
-      if (mode === 'browser_local') {
-        const record: StoredProjectInternal = {
-          id,
-          project_name: String(body.project_name || '').trim(),
-          operation_desc: String(body.operation_desc || '').trim(),
-          project_email: String(body.project_email || '').trim(),
-          supabase_url: String(body.supabase_url || '').trim().replace(/\/+$/, ''),
-          api_key_raw: apiKey,
-          key_preview: maskKey(apiKey),
-          trigger_mode: triggerMode,
-          target_resource: String(body.target_resource || '').trim(),
-          schedule_minutes: scheduleMinutes,
-          is_active: isActive,
-          notify_on_success: body.notify_on_success !== false,
-          notify_on_error: body.notify_on_error !== false,
-          latency_threshold_ms: Math.max(200, Math.min(Number(body.latency_threshold_ms ?? 2500) || 2500, 30000)),
-          color_tag: String(body.color_tag || '#10B981'),
-          webhook_secret: randomHex(24),
-          last_triggered_at: null,
-          last_status: null,
-          last_latency_ms: null,
-          next_run_at: isActive ? computeNextRunIso(scheduleMinutes) : null,
-          created_at: nowIso,
-          updated_at: nowIso,
-          total_runs: 0,
-          success_runs: 0,
-          avg_latency_ms: 0,
-        };
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []);
-        list.unshift(record);
-        writeLocalJson(LOCAL_PROJECTS_KEY, list);
-        recordLocalAuthLog('github-pages', 'project_created', 'success', `เพิ่มฐานข้อมูล ${record.project_name}`);
-        let initialRun = null;
-        if (body.trigger_immediately === true) {
-          initialRun = await executeLocalProjectTrigger(id, 'manual');
+      const rawPageUrl = typeof body.app_page_url === 'string' ? body.app_page_url.trim() : '';
+      let cleanPageUrl = '';
+      if (rawPageUrl) {
+        try {
+          const parsedPage = new URL(rawPageUrl);
+          if (parsedPage.protocol !== 'https:' && parsedPage.protocol !== 'http:') {
+            return jsonResponse({ error: 'URL หน้าเพจของระบบต้องขึ้นต้นด้วย https:// หรือ http://' }, 400);
+          }
+          cleanPageUrl = parsedPage.toString();
+        } catch {
+          return jsonResponse({ error: 'รูปแบบ URL หน้าเพจของระบบไม่ถูกต้อง' }, 400);
         }
-        return jsonResponse({ project: initialRun?.project ?? stripProjectKey(record), initialRun }, 201);
       }
 
       const supabase = getDirectSupabaseClient();
-      const { error } = await supabase.from('supapulse_projects').insert({
+      const insertPayload: Record<string, unknown> = {
         id,
         project_name: String(body.project_name || '').trim(),
         operation_desc: String(body.operation_desc || '').trim(),
         project_email: String(body.project_email || '').trim(),
+        app_page_url: cleanPageUrl,
         supabase_url: String(body.supabase_url || '').trim().replace(/\/+$/, ''),
         api_key_encrypted: `plain:${apiKey}`,
         key_preview: maskKey(apiKey),
@@ -1468,7 +1189,23 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
         next_run_at: isActive ? computeNextRunIso(scheduleMinutes) : null,
         created_at: nowIso,
         updated_at: nowIso,
-      });
+      };
+      let { error } = await supabase.from('supapulse_projects').insert(insertPayload);
+      if (error && (error.code === 'PGRST204' || error.message.includes('app_page_url'))) {
+        if (!cleanPageUrl) {
+          const { app_page_url: _omitted, ...legacyPayload } = insertPayload;
+          const retry = await supabase.from('supapulse_projects').insert(legacyPayload);
+          error = retry.error;
+        } else {
+          return jsonResponse(
+            {
+              error:
+                'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';',
+            },
+            400
+          );
+        }
+      }
       if (error) return jsonResponse({ error: error.message }, 500);
       let initialRun = null;
       if (body.trigger_immediately === true) {
@@ -1480,15 +1217,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/projects/trigger-all' && method === 'POST') {
-      if (mode === 'browser_local') {
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []).filter((p) => p.is_active);
-        const results = [];
-        for (const p of list) {
-          const r = await executeLocalProjectTrigger(p.id, 'manual');
-          if (r) results.push(r);
-        }
-        return jsonResponse({ triggeredCount: results.length, results });
-      }
       const active = (await listDirectProjects()).filter((p) => p.is_active);
       const results = [];
       for (const p of active) {
@@ -1499,11 +1227,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
 
     if (pathname === '/api/projects/metrics/all' && method === 'GET') {
-      if (mode === 'browser_local') {
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []);
-        const metrics = await Promise.all(list.map((p) => buildMetricsFromDirect(p, p.api_key_raw)));
-        return jsonResponse({ metrics });
-      }
       const list = await listDirectProjects();
       const metrics = await Promise.all(list.map((p) => buildMetricsFromDirect(p, directSupabaseKey)));
       return jsonResponse({ metrics });
@@ -1511,12 +1234,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     if (pathname.startsWith('/api/projects/') && pathname.endsWith('/metrics') && method === 'GET') {
       const id = pathname.split('/')[3];
-      if (mode === 'browser_local') {
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []);
-        const found = list.find((p) => p.id === id);
-        if (!found) return jsonResponse({ error: 'ไม่พบฐานข้อมูล' }, 404);
-        return jsonResponse({ metrics: await buildMetricsFromDirect(found, found.api_key_raw) });
-      }
       const list = await listDirectProjects();
       const found = list.find((p) => p.id === id);
       if (!found) return jsonResponse({ error: 'ไม่พบฐานข้อมูล' }, 404);
@@ -1526,59 +1243,34 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     if (pathname.startsWith('/api/projects/') && pathname.endsWith('/trigger') && method === 'POST') {
       const id = pathname.split('/')[3];
       const source = body.source === 'github_action' ? 'github_action' : 'manual';
-      const result =
-        mode === 'browser_local'
-          ? await executeLocalProjectTrigger(id, source)
-          : await executeDirectProjectTrigger(id, source);
+      const result = await executeDirectProjectTrigger(id, source);
       if (!result) return jsonResponse({ error: 'ไม่พบฐานข้อมูล' }, 404);
       return jsonResponse(result);
     }
 
     if (pathname.startsWith('/api/projects/') && method === 'PATCH') {
       const id = pathname.split('/')[3];
-      if (mode === 'browser_local') {
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []);
-        const idx = list.findIndex((p) => p.id === id);
-        if (idx === -1) return jsonResponse({ error: 'ไม่พบฐานข้อมูล' }, 404);
-        const cur = list[idx];
-        const nextActive = body.is_active !== undefined ? Boolean(body.is_active) : cur.is_active;
-        const nextSchedule =
-          body.schedule_minutes !== undefined ? Number(body.schedule_minutes) : cur.schedule_minutes;
-        const newKey = typeof body.api_key === 'string' && body.api_key.trim() ? body.api_key.trim() : undefined;
-        const updated: StoredProjectInternal = {
-          ...cur,
-          project_name: body.project_name !== undefined ? String(body.project_name).trim() : cur.project_name,
-          operation_desc: body.operation_desc !== undefined ? String(body.operation_desc).trim() : cur.operation_desc,
-          project_email: body.project_email !== undefined ? String(body.project_email).trim() : cur.project_email,
-          supabase_url:
-            body.supabase_url !== undefined ? String(body.supabase_url).trim().replace(/\/+$/, '') : cur.supabase_url,
-          api_key_raw: newKey ?? cur.api_key_raw,
-          key_preview: newKey ? maskKey(newKey) : cur.key_preview,
-          trigger_mode: (body.trigger_mode as TriggerMode) || cur.trigger_mode,
-          target_resource: body.target_resource !== undefined ? String(body.target_resource).trim() : cur.target_resource,
-          schedule_minutes: nextSchedule,
-          is_active: nextActive,
-          notify_on_success:
-            body.notify_on_success !== undefined ? Boolean(body.notify_on_success) : cur.notify_on_success,
-          notify_on_error:
-            body.notify_on_error !== undefined ? Boolean(body.notify_on_error) : cur.notify_on_error,
-          latency_threshold_ms:
-            body.latency_threshold_ms !== undefined ? Number(body.latency_threshold_ms) : cur.latency_threshold_ms,
-          color_tag: body.color_tag ? String(body.color_tag) : cur.color_tag,
-          webhook_secret: body.regenerate_webhook_secret ? randomHex(24) : cur.webhook_secret,
-          next_run_at: nextActive ? computeNextRunIso(nextSchedule) : null,
-          updated_at: new Date().toISOString(),
-        };
-        list[idx] = updated;
-        writeLocalJson(LOCAL_PROJECTS_KEY, list);
-        return jsonResponse({ project: stripProjectKey(updated) });
-      }
-
       const supabase = getDirectSupabaseClient();
       const updates: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (body.project_name !== undefined) updates.project_name = String(body.project_name).trim();
       if (body.operation_desc !== undefined) updates.operation_desc = String(body.operation_desc).trim();
       if (body.project_email !== undefined) updates.project_email = String(body.project_email).trim();
+      if (body.app_page_url !== undefined) {
+        const rawPageUrl = String(body.app_page_url).trim();
+        if (!rawPageUrl) {
+          updates.app_page_url = '';
+        } else {
+          try {
+            const parsedPage = new URL(rawPageUrl);
+            if (parsedPage.protocol !== 'https:' && parsedPage.protocol !== 'http:') {
+              return jsonResponse({ error: 'URL หน้าเพจของระบบต้องขึ้นต้นด้วย https:// หรือ http://' }, 400);
+            }
+            updates.app_page_url = parsedPage.toString();
+          } catch {
+            return jsonResponse({ error: 'รูปแบบ URL หน้าเพจของระบบไม่ถูกต้อง' }, 400);
+          }
+        }
+      }
       if (body.supabase_url !== undefined) updates.supabase_url = String(body.supabase_url).trim().replace(/\/+$/, '');
       if (typeof body.api_key === 'string' && body.api_key.trim()) {
         updates.api_key_encrypted = `plain:${body.api_key.trim()}`;
@@ -1593,20 +1285,29 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
       if (body.latency_threshold_ms !== undefined) updates.latency_threshold_ms = Number(body.latency_threshold_ms);
       if (body.color_tag !== undefined) updates.color_tag = String(body.color_tag);
       if (body.regenerate_webhook_secret) updates.webhook_secret = randomHex(24);
-      await supabase.from('supapulse_projects').update(updates).eq('id', id);
+      let { error: updateErr } = await supabase.from('supapulse_projects').update(updates).eq('id', id);
+      if (updateErr && (updateErr.code === 'PGRST204' || updateErr.message.includes('app_page_url'))) {
+        if (!updates.app_page_url) {
+          const { app_page_url: _omitted, ...legacyUpdates } = updates;
+          const retry = await supabase.from('supapulse_projects').update(legacyUpdates).eq('id', id);
+          updateErr = retry.error;
+        } else {
+          return jsonResponse(
+            {
+              error:
+                'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';',
+            },
+            400
+          );
+        }
+      }
+      if (updateErr) return jsonResponse({ error: updateErr.message }, 500);
       const list = await listDirectProjects();
       return jsonResponse({ project: list.find((p) => p.id === id) ?? null });
     }
 
     if (pathname.startsWith('/api/projects/') && method === 'DELETE') {
       const id = pathname.split('/')[3];
-      if (mode === 'browser_local') {
-        const list = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []).filter((p) => p.id !== id);
-        writeLocalJson(LOCAL_PROJECTS_KEY, list);
-        const logs = readLocalJson<TriggerLog[]>(LOCAL_LOGS_KEY, []).filter((l) => l.project_id !== id);
-        writeLocalJson(LOCAL_LOGS_KEY, logs);
-        return jsonResponse({ ok: true });
-      }
       const supabase = getDirectSupabaseClient();
       await supabase.from('supapulse_projects').delete().eq('id', id);
       return jsonResponse({ ok: true });
@@ -1614,10 +1315,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     // 5. Logs & Analytics
     if (pathname === '/api/logs' && method === 'GET') {
-      if (mode === 'browser_local') {
-        const logs = readLocalJson<TriggerLog[]>(LOCAL_LOGS_KEY, []);
-        return jsonResponse({ logs });
-      }
       const supabase = getDirectSupabaseClient();
       const { data } = await supabase
         .from('supapulse_trigger_logs')
@@ -1629,12 +1326,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     if (pathname === '/api/analytics' && method === 'GET') {
       const days = Number(parsedUrl.searchParams.get('days') || '14');
-      if (mode === 'browser_local') {
-        const projects = readLocalJson<StoredProjectInternal[]>(LOCAL_PROJECTS_KEY, []).map(stripProjectKey);
-        const logs = readLocalJson<TriggerLog[]>(LOCAL_LOGS_KEY, []);
-        const notifs = readLocalJson<NotificationItem[]>(LOCAL_NOTIFS_KEY, []);
-        return jsonResponse(buildAnalyticsFromData(days, projects, logs, notifs));
-      }
       const supabase = getDirectSupabaseClient();
       const [projects, { data: logsData }, { data: notifData }] = await Promise.all([
         listDirectProjects(),
@@ -1653,12 +1344,6 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     // 6. Notifications & Settings
     if (pathname === '/api/notifications' && method === 'GET') {
-      if (mode === 'browser_local') {
-        return jsonResponse({
-          notifications: readLocalJson<NotificationItem[]>(LOCAL_NOTIFS_KEY, []),
-          settings: readLocalJson<NotificationSettings>(LOCAL_SETTINGS_KEY, DEFAULT_SETTINGS),
-        });
-      }
       const supabase = getDirectSupabaseClient();
       const [{ data: notifs }, { data: settingsRow }] = await Promise.all([
         supabase.from('supapulse_notifications').select('*').order('created_at', { ascending: false }).limit(80),
@@ -1672,50 +1357,24 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
 
     if (pathname.startsWith('/api/notifications/') && pathname.endsWith('/read') && method === 'POST') {
       const id = pathname.split('/')[3];
-      if (mode === 'browser_local') {
-        const list = readLocalJson<NotificationItem[]>(LOCAL_NOTIFS_KEY, []).map((n) =>
-          n.id === id ? { ...n, is_read: true } : n
-        );
-        writeLocalJson(LOCAL_NOTIFS_KEY, list);
-        return jsonResponse({ ok: true });
-      }
       const supabase = getDirectSupabaseClient();
       await supabase.from('supapulse_notifications').update({ is_read: true }).eq('id', id);
       return jsonResponse({ ok: true });
     }
 
     if (pathname === '/api/notifications/read-all' && method === 'POST') {
-      if (mode === 'browser_local') {
-        const list = readLocalJson<NotificationItem[]>(LOCAL_NOTIFS_KEY, []).map((n) => ({ ...n, is_read: true }));
-        writeLocalJson(LOCAL_NOTIFS_KEY, list);
-        return jsonResponse({ ok: true });
-      }
       const supabase = getDirectSupabaseClient();
       await supabase.from('supapulse_notifications').update({ is_read: true }).eq('is_read', false);
       return jsonResponse({ ok: true });
     }
 
     if (pathname === '/api/notifications' && method === 'DELETE') {
-      if (mode === 'browser_local') {
-        writeLocalJson(LOCAL_NOTIFS_KEY, []);
-        return jsonResponse({ ok: true });
-      }
       const supabase = getDirectSupabaseClient();
       await supabase.from('supapulse_notifications').delete().neq('id', '');
       return jsonResponse({ ok: true });
     }
 
     if (pathname === '/api/notification-settings' && method === 'PATCH') {
-      if (mode === 'browser_local') {
-        const cur = readLocalJson<NotificationSettings>(LOCAL_SETTINGS_KEY, DEFAULT_SETTINGS);
-        const next: NotificationSettings = {
-          ...cur,
-          ...body,
-          updated_at: new Date().toISOString(),
-        };
-        writeLocalJson(LOCAL_SETTINGS_KEY, next);
-        return jsonResponse({ settings: next });
-      }
       const supabase = getDirectSupabaseClient();
       const { data: cur } = await supabase.from('supapulse_settings').select('*').eq('id', 1).maybeSingle();
       const next = {
@@ -1735,7 +1394,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     return jsonResponse({ error: `Unsupported route in static mode: ${method} ${pathname}` }, 404);
   } catch (err) {
     return jsonResponse(
-      { error: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการประมวลผลบนเบราว์เซอร์' },
+      { error: err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ Supabase' },
       500
     );
   }

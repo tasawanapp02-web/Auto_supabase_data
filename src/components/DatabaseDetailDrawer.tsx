@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   HardDrive,
   KeyRound,
   Loader2,
@@ -503,6 +504,29 @@ export function DatabaseDetailDrawer({
             <h3 className="text-xs font-semibold text-slate-500">ข้อมูลการเชื่อมต่อฐานข้อมูล</h3>
 
             <div className="space-y-2.5 rounded-xl border border-slate-200 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-slate-500 inline-flex items-center gap-1.5 shrink-0">
+                  <Globe className="h-3.5 w-3.5" /> หน้าเพจระบบ
+                </span>
+                {project.app_page_url ? (
+                  <a
+                    href={project.app_page_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-xs font-medium text-sky-600 hover:text-sky-700 hover:underline truncate"
+                  >
+                    {project.app_page_url} ↗
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onEdit(project)}
+                    className="text-xs text-slate-400 hover:text-sky-700 whitespace-nowrap"
+                  >
+                    + เพิ่ม URL หน้าเพจ
+                  </button>
+                )}
+              </div>
               <div className="flex items-center justify-between gap-3">
                 <span className="text-slate-500 inline-flex items-center gap-1.5">
                   <ExternalLink className="h-3.5 w-3.5" /> URL

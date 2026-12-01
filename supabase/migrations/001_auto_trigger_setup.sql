@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   project_name TEXT NOT NULL,
   operation_desc TEXT NOT NULL,
   project_email TEXT NOT NULL,
+  app_page_url TEXT NOT NULL DEFAULT '',
   supabase_url TEXT NOT NULL,
   api_key_encrypted TEXT NOT NULL,
   key_preview TEXT NOT NULL,
@@ -28,6 +29,9 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.supapulse_projects
+  ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '';
 
 -- 2. ตารางบันทึกประวัติการกระตุ้น (Execution Logs)
 CREATE TABLE IF NOT EXISTS public.supapulse_trigger_logs (

@@ -5,7 +5,6 @@ import {
   Check,
   Copy,
   Database,
-  Globe,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -14,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   apiFetch,
-  enableBrowserLocalWorkspace,
   getRemoteServerUrl,
   isStaticHostMode,
   setRemoteServerUrl,
@@ -38,6 +36,7 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   project_name TEXT NOT NULL,
   operation_desc TEXT NOT NULL,
   project_email TEXT NOT NULL,
+  app_page_url TEXT NOT NULL DEFAULT '',
   supabase_url TEXT NOT NULL,
   api_key_encrypted TEXT NOT NULL,
   key_preview TEXT NOT NULL,
@@ -57,6 +56,9 @@ CREATE TABLE IF NOT EXISTS public.supapulse_projects (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.supapulse_projects
+  ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS public.supapulse_trigger_logs (
   id TEXT PRIMARY KEY,
@@ -222,17 +224,6 @@ export function SupabaseSetupGate({
   const [showRemoteBox, setShowRemoteBox] = useState(false);
   const staticHost = isStaticHostMode();
 
-  async function handleStartBrowserWorkspace() {
-    setErrorMsg('');
-    setSubmitting(true);
-    try {
-      enableBrowserLocalWorkspace();
-      await onRecheck();
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   async function handleConnectRemoteServer(e: FormEvent) {
     e.preventDefault();
     setErrorMsg('');
@@ -331,36 +322,18 @@ export function SupabaseSetupGate({
         )}
 
         {staticHost && (
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 sm:p-5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-sm font-bold text-emerald-950">
-                  <Globe className="h-4 w-4 text-emerald-700 shrink-0" />
-                  <span>โหมด GitHub Pages · เปิดระบบจัดการ Auto-Trigger &amp; Logs บนเบราว์เซอร์</span>
-                </div>
-                <p className="text-xs text-emerald-900/90 leading-relaxed">
-                  คุณสามารถเปิดแดชบอร์ดเพื่อเพิ่มโปรเจค Supabase, สั่งกระตุ้นการทำงานจริง, ดูกราฟสถิติรายวัน และดู Log
-                  ได้ทันทีบนเบราว์เซอร์ หรือเชื่อมต่อฐานข้อมูล Supabase หลักด้านล่างเพื่อซิงค์ข้อมูลข้ามอุปกรณ์
-                </p>
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-slate-800">
+                <Server className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>เชื่อมต่อผ่าน SupaPulse Backend Server URL (ทางเลือกสำหรับคีย์ sb_secret_)</span>
               </div>
               <button
                 type="button"
-                onClick={() => void handleStartBrowserWorkspace()}
-                disabled={submitting}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                ใช้โหมดเบราว์เซอร์และกลับหน้า Login
-              </button>
-            </div>
-
-            <div className="pt-2 border-t border-emerald-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <button
-                type="button"
                 onClick={() => setShowRemoteBox((v) => !v)}
-                className="inline-flex items-center gap-1.5 font-medium text-emerald-900 hover:text-emerald-700"
+                className="font-medium text-sky-700 hover:text-sky-800"
               >
-                <Server className="h-3.5 w-3.5" />
-                {showRemoteBox ? 'ซ่อนการเชื่อมต่อ Backend Server ภายนอก' : 'เชื่อมต่อ SupaPulse Backend Server URL (ถ้ามี)'}
+                {showRemoteBox ? 'ซ่อน' : 'ตั้งค่า Server URL'}
               </button>
             </div>
 
@@ -371,7 +344,7 @@ export function SupabaseSetupGate({
                   value={remoteUrlInput}
                   onChange={(e) => setRemoteUrlInput(e.target.value)}
                   placeholder="https://your-supapulse-server.run.app"
-                  className="flex-1 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+                  className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
                 />
                 <button
                   type="submit"

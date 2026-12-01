@@ -11,12 +11,10 @@ import {
   extractBearerToken,
   getEnvAdminUsername,
   hashPasswordScrypt,
-  isEnvAdminConfigured,
   recordLoginFailure,
   requireAuth,
   revokeSessionToken,
   signSessionToken,
-  verifyEnvAdminPassword,
   verifyPasswordScrypt,
   verifySessionToken,
   type AuthenticatedRequest,
@@ -80,6 +78,25 @@ const COLOR_PALETTE = ['#10B981', '#0284C7', '#8B5CF6', '#F59E0B', '#EC4899', '#
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function normalizeAppPageUrl(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return { ok: true, value: '' };
+  }
+  const trimmed = raw.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, error: 'URL หน้าเพจของระบบต้องขึ้นต้นด้วย https:// หรือ http://' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: 'ไม่อนุญาตให้ระบุรหัสผ่านใน URL หน้าเพจ' };
+    }
+    return { ok: true, value: parsed.toString() };
+  } catch {
+    return { ok: false, error: 'รูปแบบ URL หน้าเพจของระบบไม่ถูกต้อง' };
+  }
 }
 
 function getRequestAppUrl(req?: Request): string {
@@ -181,7 +198,20 @@ async function startServer() {
   app.use(express.json({ limit: '512kb' }));
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      if (reqUrl.pathname === '/ws') {
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+        });
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
 
   wss.on('connection', (ws, req) => {
     try {
@@ -289,7 +319,7 @@ async function startServer() {
     const user = token ? verifySessionToken(token) : null;
     try {
       const totalUsers = await countUsers();
-      const needsBootstrap = totalUsers === 0 && !isEnvAdminConfigured();
+      const needsBootstrap = totalUsers === 0;
       res.json({
         authenticated: Boolean(user),
         user,
@@ -313,7 +343,7 @@ async function startServer() {
     }
 
     const existingCount = await countUsers();
-    if (isEnvAdminConfigured() || existingCount > 0) {
+    if (existingCount > 0) {
       res.status(409).json({ error: 'ระบบได้ตั้งค่าผู้ดูแลระบบเรียบร้อยแล้ว กรุณาเข้าสู่ระบบปกติ' });
       return;
     }
@@ -388,32 +418,6 @@ async function startServer() {
     }
 
     try {
-      // Check configured process.env ADMIN_PASSWORD override first
-      if (
-        isEnvAdminConfigured() &&
-        username.toLowerCase() === getEnvAdminUsername().toLowerCase() &&
-        verifyEnvAdminPassword(password)
-      ) {
-        clearLoginFailures(rateKey);
-        let dbUser = await getUserByUsername(username);
-        if (!dbUser) {
-          dbUser = await createUserRecord({
-            id: crypto.randomUUID(),
-            username,
-            password_hash: hashPasswordScrypt(password),
-            role: 'admin',
-          });
-        }
-        const nowIso = new Date().toISOString();
-        await updateUserLastLogin(dbUser.id, nowIso);
-        await recordUsageAudit(req, dbUser.username, 'login_success', 'success', 'เข้าสู่ระบบสำเร็จ (Admin)');
-
-        const sessionUser = { id: dbUser.id, username: dbUser.username, role: dbUser.role };
-        const { token, expiresAt } = signSessionToken(sessionUser);
-        res.json({ token, expiresAt, user: sessionUser });
-        return;
-      }
-
       const dbUser = await getUserByUsername(username);
       if (!dbUser || !verifyPasswordScrypt(password, dbUser.password_hash)) {
         recordLoginFailure(rateKey);
@@ -655,6 +659,12 @@ async function startServer() {
       return;
     }
 
+    const pageUrlCheck = normalizeAppPageUrl(body.app_page_url);
+    if (!pageUrlCheck.ok) {
+      res.status(400).json({ error: pageUrlCheck.error });
+      return;
+    }
+
     try {
       const triggerMode: TriggerMode = VALID_MODES.includes(body.trigger_mode)
         ? body.trigger_mode
@@ -676,6 +686,7 @@ async function startServer() {
         project_name: projectName,
         operation_desc: operationDesc,
         project_email: projectEmail,
+        app_page_url: pageUrlCheck.value,
         supabase_url: urlCheck.normalizedUrl,
         api_key_encrypted: encryptSecret(apiKey),
         key_preview: maskSecret(apiKey),
@@ -745,6 +756,14 @@ async function startServer() {
         return;
       }
       updates.project_email = val;
+    }
+    if (body.app_page_url !== undefined) {
+      const pageUrlCheck = normalizeAppPageUrl(body.app_page_url);
+      if (!pageUrlCheck.ok) {
+        res.status(400).json({ error: pageUrlCheck.error });
+        return;
+      }
+      updates.app_page_url = pageUrlCheck.value;
     }
     if (body.supabase_url !== undefined) {
       const urlCheck = await validateSupabaseUrl(String(body.supabase_url));
@@ -1022,7 +1041,10 @@ async function startServer() {
   // Vite / Static middleware
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

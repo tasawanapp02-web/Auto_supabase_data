@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { CheckCircle2, Eye, EyeOff, Loader2, ShieldCheck, X, AlertCircle } from 'lucide-react';
+import { CheckCircle2, Eye, EyeOff, Globe, Loader2, ShieldCheck, X, AlertCircle } from 'lucide-react';
 import { apiFetch } from '../lib/clientApi';
 import {
   COLOR_OPTIONS,
@@ -13,6 +13,7 @@ export interface ProjectFormValues {
   project_name: string;
   operation_desc: string;
   project_email: string;
+  app_page_url: string;
   supabase_url: string;
   api_key: string;
   trigger_mode: TriggerMode;
@@ -44,6 +45,7 @@ export function ProjectModal({
   const [projectName, setProjectName] = useState('');
   const [operationDesc, setOperationDesc] = useState('');
   const [projectEmail, setProjectEmail] = useState('');
+  const [appPageUrl, setAppPageUrl] = useState('');
   const [supabaseUrl, setSupabaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -77,6 +79,7 @@ export function ProjectModal({
       setProjectName(editingProject.project_name);
       setOperationDesc(editingProject.operation_desc);
       setProjectEmail(editingProject.project_email);
+      setAppPageUrl(editingProject.app_page_url ?? '');
       setSupabaseUrl(editingProject.supabase_url);
       setApiKey('');
       setTriggerMode(editingProject.trigger_mode);
@@ -92,6 +95,7 @@ export function ProjectModal({
       setProjectName('');
       setOperationDesc('กระตุ้นฐานข้อมูลอัตโนมัติ & ส่งการแจ้งเตือนผ่าน Edge Function');
       setProjectEmail('');
+      setAppPageUrl('');
       setSupabaseUrl('');
       setApiKey('');
       setTriggerMode('rest_heartbeat');
@@ -160,6 +164,7 @@ export function ProjectModal({
           project_name: projectName.trim(),
           operation_desc: operationDesc.trim(),
           project_email: projectEmail.trim(),
+          app_page_url: appPageUrl.trim(),
           supabase_url: supabaseUrl.trim(),
           api_key: apiKey.trim(),
           trigger_mode: triggerMode,
@@ -286,6 +291,25 @@ export function ProjectModal({
               placeholder="เช่น Keep-Alive ป้องกัน Pause และส่งแจ้งเตือนออเดอร์ใหม่"
               className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              URL หน้าเพจของระบบ (System Page URL)
+            </label>
+            <div className="relative">
+              <Globe className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="url"
+                value={appPageUrl}
+                onChange={(e) => setAppPageUrl(e.target.value)}
+                placeholder="https://your-app.com หรือ https://username.github.io/project"
+                className="w-full rounded-xl border border-slate-200 pl-10 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              ลิงก์หน้าเว็บหรือแอปพลิเคชันที่ใช้ฐานข้อมูลนี้ เพื่อเปิดดูได้ทันทีจากการ์ดฐานข้อมูลที่เชื่อมต่อ (ไม่บังคับ)
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

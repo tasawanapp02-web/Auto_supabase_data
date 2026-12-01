@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, isStaticHostMode } from '../lib/clientApi';
 import type { AuthUser, SupabaseSchemaDiagnostics } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
   needsBootstrap: boolean;
@@ -185,14 +186,13 @@ export function LoginView({
         <div className="mt-5 pt-4 border-t border-slate-100 flex items-start gap-2 text-[11px] text-slate-500">
           <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
           <span>
-            {isStaticHostMode()
-              ? 'บัญชีและ Log การเข้าใช้งานถูกเข้ารหัสด้วย SHA-256 พร้อม Salt และสามารถเชื่อมต่อ Supabase หลักหรือ Backend Server เพิ่มเติมได้'
-              : 'รหัสผ่านถูกแฮชแบบ Salted scrypt บนเซิร์ฟเวอร์ พร้อมบันทึกข้อมูลผู้ใช้และ Log การเข้าใช้งานลงฐานข้อมูล Supabase โดยตรง'}
+            รหัสผ่านเข้าสู่ระบบถูกอ่านและตรวจสอบด้วย Salted scrypt จากตาราง <code className="font-mono">app_users</code>{' '}
+            ในฐานข้อมูล Supabase เท่านั้น พร้อมบันทึก Log การเข้าใช้งานลง Supabase โดยตรง
           </span>
         </div>
 
-        {onOpenSetup && (
-          <div className="mt-3 pt-3 border-t border-slate-100 text-center">
+        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-center gap-3">
+          {onOpenSetup && (
             <button
               type="button"
               onClick={onOpenSetup}
@@ -200,11 +200,12 @@ export function LoginView({
             >
               <Database className="h-3.5 w-3.5" />
               {isStaticHostMode()
-                ? 'ตั้งค่าเชื่อมต่อ Supabase หลัก / Backend Server'
+                ? 'ตั้งค่าเชื่อมต่อ Supabase / Backend Server'
                 : 'ตั้งค่าการเชื่อมต่อฐานข้อมูล Supabase'}
             </button>
-          </div>
-        )}
+          )}
+          <PWAInstallButton compact />
+        </div>
       </div>
     </div>
   );

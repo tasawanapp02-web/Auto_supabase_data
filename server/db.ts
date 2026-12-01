@@ -11,6 +11,7 @@ export interface ProjectRecord {
   project_name: string;
   operation_desc: string;
   project_email: string;
+  app_page_url?: string;
   supabase_url: string;
   api_key_encrypted: string;
   key_preview: string;
@@ -36,6 +37,7 @@ export interface ProjectPublic {
   project_name: string;
   operation_desc: string;
   project_email: string;
+  app_page_url: string;
   supabase_url: string;
   key_preview: string;
   trigger_mode: TriggerMode;
@@ -313,6 +315,7 @@ export async function listProjectsPublic(): Promise<ProjectPublic[]> {
       project_name: String(row.project_name),
       operation_desc: String(row.operation_desc),
       project_email: String(row.project_email),
+      app_page_url: row.app_page_url ? String(row.app_page_url) : '',
       supabase_url: String(row.supabase_url),
       key_preview: String(row.key_preview),
       trigger_mode: row.trigger_mode as TriggerMode,
@@ -381,6 +384,7 @@ export async function createProjectRecord(input: {
   project_name: string;
   operation_desc: string;
   project_email: string;
+  app_page_url?: string;
   supabase_url: string;
   api_key_encrypted: string;
   key_preview: string;
@@ -397,11 +401,24 @@ export async function createProjectRecord(input: {
 }): Promise<ProjectPublic> {
   const supabase = getClient();
   const now = new Date().toISOString();
-  const { error } = await supabase.from('supapulse_projects').insert({
+  const payload = {
     ...input,
+    app_page_url: input.app_page_url ?? '',
     created_at: now,
     updated_at: now,
-  });
+  };
+  let { error } = await supabase.from('supapulse_projects').insert(payload);
+  if (error && (error.code === 'PGRST204' || error.message.includes('app_page_url'))) {
+    if (!payload.app_page_url) {
+      const { app_page_url: _omitted, ...legacyPayload } = payload;
+      const retry = await supabase.from('supapulse_projects').insert(legacyPayload);
+      error = retry.error;
+    } else {
+      throw new Error(
+        'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';'
+      );
+    }
+  }
   if (error) throw new Error(error.message);
   return (await getProjectPublicById(input.id))!;
 }
@@ -412,6 +429,7 @@ export async function updateProjectRecord(
     project_name: string;
     operation_desc: string;
     project_email: string;
+    app_page_url: string;
     supabase_url: string;
     api_key_encrypted: string;
     key_preview: string;
@@ -428,10 +446,24 @@ export async function updateProjectRecord(
   }>
 ): Promise<ProjectPublic | null> {
   const supabase = getClient();
-  const { error } = await supabase
+  let { error } = await supabase
     .from('supapulse_projects')
     .update({ ...updates, updated_at: new Date().toISOString() })
     .eq('id', id);
+  if (error && (error.code === 'PGRST204' || error.message.includes('app_page_url'))) {
+    if (!updates.app_page_url) {
+      const { app_page_url: _omitted, ...legacyUpdates } = updates;
+      const retry = await supabase
+        .from('supapulse_projects')
+        .update({ ...legacyUpdates, updated_at: new Date().toISOString() })
+        .eq('id', id);
+      error = retry.error;
+    } else {
+      throw new Error(
+        'ตาราง supapulse_projects ใน Supabase ยังไม่มีคอลัมน์ app_page_url กรุณารันคำสั่ง: ALTER TABLE public.supapulse_projects ADD COLUMN IF NOT EXISTS app_page_url TEXT NOT NULL DEFAULT \'\';'
+      );
+    }
+  }
   if (error) throw new Error(error.message);
   return getProjectPublicById(id);
 }

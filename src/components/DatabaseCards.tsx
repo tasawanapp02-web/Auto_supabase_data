@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Loader2,
   Mail,
@@ -299,6 +300,33 @@ export function DatabaseCards({
                     <span className="font-medium text-slate-800 truncate">
                       {proj.project_email}
                     </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-slate-400 shrink-0">
+                      <Globe className="h-3.5 w-3.5" /> หน้าเพจระบบ
+                    </span>
+                    {proj.app_page_url ? (
+                      <a
+                        href={proj.app_page_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={proj.app_page_url}
+                        className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-sky-600 hover:text-sky-700 hover:underline truncate max-w-[190px]"
+                      >
+                        <span className="truncate">
+                          {proj.app_page_url.replace(/^https?:\/\//, '')}
+                        </span>
+                        <span className="shrink-0">↗</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onEdit(proj)}
+                        className="text-[11px] text-slate-400 hover:text-sky-700 whitespace-nowrap"
+                      >
+                        + เพิ่ม URL หน้าเพจ
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-slate-400 shrink-0">

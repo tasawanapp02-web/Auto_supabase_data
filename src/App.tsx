@@ -19,6 +19,7 @@ import { LoginView } from './components/LoginView';
 import { LogsView } from './components/LogsView';
 import { NotificationCenter } from './components/NotificationCenter';
 import { ProjectModal, type ProjectFormValues } from './components/ProjectModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SetupTemplatesView } from './components/SetupTemplatesView';
 import { Sidebar, type NavTab } from './components/Sidebar';
 import { SupabaseSetupGate } from './components/SupabaseSetupGate';
@@ -652,6 +653,9 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden sm:block">
+              <PWAInstallButton compact />
+            </div>
             <button
               type="button"
               onClick={() => setActiveTab('notifications')}
